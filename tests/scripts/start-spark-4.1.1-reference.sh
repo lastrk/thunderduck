@@ -61,6 +61,14 @@ if [ -n "$SPARK_WAREHOUSE_DIR" ]; then
 fi
 
 # Start Spark Connect server (no pipe to avoid subprocess issues)
+#
+# Startup tuning for single-node local mode:
+#   spark.ui.enabled=false                              - skip Jetty web UI initialization
+#   spark.ui.showConsoleProgress=false                  - disable console progress bar
+#   spark.sql.catalogImplementation=in-memory           - skip Hive/Derby metastore initialization
+#   spark.metrics.enabled=false                         - disable metrics system
+#   spark.sql.streaming.forceDeleteTempCheckpointLocation=true - skip stale checkpoint checks
+#
 "$SPARK_HOME/sbin/start-connect-server.sh" \
     --master "${SPARK_MASTER}" \
     --driver-memory ${SPARK_DRIVER_MEMORY} \
@@ -70,8 +78,11 @@ fi
     --conf spark.sql.shuffle.partitions=4 \
     --conf spark.sql.adaptive.enabled=${SPARK_AQE_ENABLED} \
     --conf spark.sql.autoBroadcastJoinThreshold=${SPARK_BROADCAST_THRESHOLD} \
-    --conf spark.ui.enabled=true \
-    --conf spark.ui.port=4041 \
+    --conf spark.ui.enabled=false \
+    --conf spark.ui.showConsoleProgress=false \
+    --conf spark.sql.catalogImplementation=in-memory \
+    --conf spark.metrics.enabled=false \
+    --conf spark.sql.streaming.forceDeleteTempCheckpointLocation=true \
     ${WAREHOUSE_CONF} \
     > "${SPARK_LOG_DIR}/start.log" 2>&1
 
@@ -86,7 +97,7 @@ while [ $WAITED -lt $MAX_WAIT ]; do
             echo -e "${GREEN}✓ Spark Connect server started successfully${NC}"
             echo -e "${GREEN}  - Port: ${SPARK_PORT}${NC}"
             echo -e "${GREEN}  - URL: sc://localhost:${SPARK_PORT}${NC}"
-            echo -e "${GREEN}  - Spark UI: http://localhost:4041${NC}"
+            echo -e "${GREEN}  - Spark UI: disabled (spark.ui.enabled=false)${NC}"
             echo -e "${BLUE}================================================================${NC}"
             exit 0
         fi
