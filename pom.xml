@@ -25,9 +25,9 @@
         <grpc.version>1.76.0</grpc.version>
         <protobuf.version>4.33.0</protobuf.version>
         <junit.version>5.10.0</junit.version>
-        <assertj.version>3.24.2</assertj.version>
+        <assertj.version>3.27.7</assertj.version>
         <slf4j.version>2.0.9</slf4j.version>
-        <logback.version>1.4.11</logback.version>
+        <logback.version>1.4.12</logback.version>
 
         <!-- Plugin versions -->
         <maven-compiler-plugin.version>3.11.0</maven-compiler-plugin.version>
