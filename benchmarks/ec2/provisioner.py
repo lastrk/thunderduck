@@ -5,6 +5,7 @@ EC2 Provisioning Module
 Provides SSH access to EC2 instances managed by CDK.
 Reads instance information from CloudFormation stack outputs.
 """
+import base64
 import time
 from typing import Dict, List, Optional
 
@@ -116,14 +117,33 @@ class CDKProvisioner:
                 f"No IP found for engine '{engine}'. Available engines: {available}"
             )
 
+        instance_id = self.instance_ids.get(engine)
+        if not instance_id:
+            instance_id = self.instance_ids.get(engine.replace(".", "-"))
+
         ssh = paramiko.SSHClient()
-        ssh.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        ssh.set_missing_host_key_policy(paramiko.RejectPolicy())
 
         # Wait for SSH to be available
         start_time = time.time()
         last_error = None
+        host_keys_loaded = False
 
         while time.time() - start_time < timeout:
+            # Load host keys from EC2 console output for verification
+            if not host_keys_loaded and instance_id:
+                host_keys_loaded = self._load_ec2_host_keys(ssh, ip, instance_id)
+                if not host_keys_loaded:
+                    time.sleep(5)
+                    continue
+
+            if not host_keys_loaded:
+                raise RuntimeError(
+                    f"Cannot verify SSH host key for '{engine}': "
+                    f"instance ID not found in stack outputs. "
+                    f"Ensure the CDK stack exports 'InstanceID' outputs."
+                )
+
             try:
                 ssh.connect(
                     hostname=ip,
@@ -132,8 +152,13 @@ class CDKProvisioner:
                     timeout=10,
                 )
                 self._ssh_clients[engine] = ssh
-                print(f"[{engine}] SSH connected to {ip}")
+                print(f"[{engine}] SSH connected to {ip} (host key verified)")
                 return ssh
+            except paramiko.SSHException as e:
+                # Host key mismatch — reload from console on next iteration
+                host_keys_loaded = False
+                last_error = e
+                time.sleep(5)
             except Exception as e:
                 last_error = e
                 time.sleep(5)
@@ -141,6 +166,72 @@ class CDKProvisioner:
         raise TimeoutError(
             f"Could not connect to {engine} at {ip} after {timeout}s: {last_error}"
         )
+
+    def _load_ec2_host_keys(
+        self,
+        ssh_client: paramiko.SSHClient,
+        hostname: str,
+        instance_id: str,
+    ) -> bool:
+        """Load SSH host public keys from EC2 console output for verification.
+
+        EC2 instances log their SSH host keys during boot via cloud-init.
+        This retrieves them via the EC2 API and adds them to the SSH client's
+        known hosts, enabling secure host key verification.
+
+        Returns:
+            True if at least one host key was loaded, False otherwise.
+        """
+        ec2 = boto3.client("ec2", region_name=self.region)
+        try:
+            response = ec2.get_console_output(
+                InstanceId=instance_id, Latest=True
+            )
+        except ClientError:
+            return False
+
+        output_b64 = response.get("Output", "")
+        if not output_b64:
+            return False
+
+        try:
+            output = base64.b64decode(output_b64).decode("utf-8", errors="replace")
+        except Exception:
+            return False
+
+        # Parse SSH host key public keys logged by cloud-init between
+        # -----BEGIN SSH HOST KEY KEYS----- / -----END SSH HOST KEY KEYS-----
+        key_type_map = {
+            "ssh-ed25519": paramiko.Ed25519Key,
+            "ssh-rsa": paramiko.RSAKey,
+            "ecdsa-sha2-nistp256": paramiko.ECDSAKey,
+            "ecdsa-sha2-nistp384": paramiko.ECDSAKey,
+            "ecdsa-sha2-nistp521": paramiko.ECDSAKey,
+        }
+
+        in_key_block = False
+        added = 0
+        for line in output.splitlines():
+            stripped = line.strip()
+            if "BEGIN SSH HOST KEY KEYS" in stripped:
+                in_key_block = True
+                continue
+            if "END SSH HOST KEY KEYS" in stripped:
+                break
+            if not in_key_block:
+                continue
+
+            parts = stripped.split()
+            if len(parts) >= 2 and parts[0] in key_type_map:
+                try:
+                    key_data = base64.b64decode(parts[1])
+                    pkey = key_type_map[parts[0]](data=key_data)
+                    ssh_client.get_host_keys().add(hostname, parts[0], pkey)
+                    added += 1
+                except Exception:
+                    continue
+
+        return added > 0
 
     def close_all(self) -> None:
         """Close all SSH connections."""
