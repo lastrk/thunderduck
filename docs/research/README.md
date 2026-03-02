@@ -64,6 +64,12 @@ These documents capture critical discoveries and insights gained while implement
     - Analyzes data copy chains (4 copies in Java vs 1 in Rust)
     - Conclusion: rewrite unnecessary after double-execution fix reduced overhead to <20ms
 
+13. **[SPARK_CONNECT_STARTUP_OPTIMIZATION.md](SPARK_CONNECT_STARTUP_OPTIMIZATION.md)**
+    - Comprehensive analysis of strategies to minimize Spark Connect Server cold-start time
+    - Covers Java 21-24+ innovations (CDS, CRaC, Project Leyden, GraalVM Native Image)
+    - Evaluates deployment targets: EC2, Lambda, Kubernetes, Unikraft unikernels, Firecracker
+    - Key finding: CRaC and Firecracker snapshots can achieve sub-second startup; GraalVM Native Image is not viable for Spark
+
 ### Spark SQL Parser
 
 11. **[SQL_PARSER_RESEARCH.md](SQL_PARSER_RESEARCH.md)**
@@ -109,4 +115,4 @@ When adding new research documents:
 3. Document findings with evidence (code samples, references)
 4. Add summary to this README
 
-**Last Updated**: 2026-02-19
+**Last Updated**: 2026-02-20
