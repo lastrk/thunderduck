@@ -81,7 +81,7 @@ spec:
             #!/usr/bin/env bash
             set -euo pipefail
             GIT_SSH_COMMAND="ssh -i /var/run/secrets/ssh/ssh-privatekey -o StrictHostKeyChecking=no" \
-              git submodule update --init --recursive thunderduck-duckdb-extension
+              git submodule update --init --checkout --recursive thunderduck-duckdb-extension
         - name: install-cpp-tools
           run: |
             apt-get update -qq
