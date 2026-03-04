@@ -71,8 +71,17 @@ spec:
       resources:
         cpu: 4
         memory: 8Gi
+      secrets:
+        - name: default-github-ssh-key
+          mountPath: /var/run/secrets/ssh
       steps:
         - uses: checkout
+        - name: init-submodule
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            GIT_SSH_COMMAND="ssh -i /var/run/secrets/ssh/ssh-privatekey -o StrictHostKeyChecking=no" \
+              git submodule update --init --recursive thunderduck-duckdb-extension
         - name: install-cpp-tools
           run: |
             apt-get update -qq
