@@ -1,0 +1,169 @@
+apiVersion: workflows.dev/v1alpha1
+kind: Workflow
+metadata:
+  namespace: pipelines
+spec:
+  description: |
+    Builds and tests Thunderduck for each pull request.
+    Covers both relaxed mode (no DuckDB extension) and strict mode (with extension).
+
+  branches:
+    - "*"
+    - "!$(workflow.repo.default-branch)"
+
+  concurrency:
+    strategy: keep-last
+    key: $(workflow.name)-$(workflow.branch)
+
+  defaults:
+    image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/cicd/maven-builder-jdk21:latest
+    serviceAccount: maven-read
+
+  tasks:
+
+    # ---------------------------------------------------------------------------
+    # Tier 1: Lint (advisory — no downstream task requires this)
+    # ---------------------------------------------------------------------------
+    lint:
+      resources:
+        cpu: 2
+        memory: 4Gi
+      steps:
+        - uses: checkout
+        - name: java-lint
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            mvn install -DskipTests -B -q
+            mvn checkstyle:check spotbugs:check pmd:check -B
+        - name: python-lint
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            apt-get install -y -qq python3-pip
+            pip3 install ruff
+            ruff check tests/ scripts/
+
+    # ---------------------------------------------------------------------------
+    # Tier 1: Build (relaxed mode, no DuckDB extension)
+    # ---------------------------------------------------------------------------
+    build-relaxed:
+      resources:
+        cpu: 2
+        memory: 4Gi
+      steps:
+        - uses: checkout
+        - name: build
+          run: mvn clean package -DskipTests -B
+        - uses: save-artifact
+          options:
+            name: thunderduck-server
+            source: connect-server/target/
+
+    # ---------------------------------------------------------------------------
+    # Tier 1: Build (strict mode, with DuckDB extension)
+    # ---------------------------------------------------------------------------
+    build-strict:
+      resources:
+        cpu: 4
+        memory: 8Gi
+      secrets:
+        - name: default-github-ssh-key
+          mountPath: /var/run/secrets/ssh
+      steps:
+        - uses: checkout
+        - name: init-ssh-config
+          image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/cicd/cicd-http-client
+          run: init-ssh-config
+        - name: init-submodules
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            git submodule update --init --recursive
+        - name: install-cpp-tools
+          run: |
+            apt-get update -qq
+            apt-get install -y cmake ninja-build g++ build-essential
+        - name: build
+          env:
+            CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          run: mvn clean package -DskipTests -B -Pbuild-extension
+        - uses: save-artifact
+          options:
+            name: thunderduck-server-strict
+            source: connect-server/target/
+
+    # ---------------------------------------------------------------------------
+    # Tier 2: Java unit tests
+    # ---------------------------------------------------------------------------
+    test-unit:
+      requires: [build-relaxed]
+      resources:
+        cpu: 2
+        memory: 4Gi
+      steps:
+        - uses: checkout
+        - name: unit-tests
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            mvn install -DskipTests -B -q
+            mvn test -B -pl tests
+
+    # ---------------------------------------------------------------------------
+    # Tier 2: Integration tests (relaxed mode)
+    # ---------------------------------------------------------------------------
+    test-integration-relaxed:
+      requires: [build-relaxed]
+      resources:
+        cpu: 4
+        memory: 12Gi
+      steps:
+        - uses: checkout
+        - uses: fetch-artifact
+          options:
+            name: thunderduck-server
+            destination: connect-server/target/
+        - &install-python-and-spark
+          name: install-python-and-spark
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            apt-get update -qq
+            apt-get install -y python3 python3-pip curl
+            mkdir -p /opt/spark
+            curl -fsSL https://dlcdn.apache.org/spark/spark-4.1.1/spark-4.1.1-bin-hadoop3.tgz \
+              | tar -xz -C /opt/spark --strip-components=1
+            pip3 install -r tests/integration/requirements.txt
+        - name: integration-tests
+          env:
+            THUNDERDUCK_COMPAT_MODE: relaxed
+            SPARK_HOME: /opt/spark
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            ./tests/scripts/run-differential-tests-v2.sh --ci all
+
+    # ---------------------------------------------------------------------------
+    # Tier 2: Integration tests (strict mode)
+    # ---------------------------------------------------------------------------
+    test-integration-strict:
+      requires: [build-strict]
+      resources:
+        cpu: 4
+        memory: 12Gi
+      steps:
+        - uses: checkout
+        - uses: fetch-artifact
+          options:
+            name: thunderduck-server-strict
+            destination: connect-server/target/
+        - *install-python-and-spark
+        - name: integration-tests
+          env:
+            THUNDERDUCK_COMPAT_MODE: strict
+            SPARK_HOME: /opt/spark
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            ./tests/scripts/run-differential-tests-v2.sh --ci all
