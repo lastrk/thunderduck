@@ -15,6 +15,10 @@ spec:
     strategy: keep-last
     key: $(workflow.name)-$(workflow.branch)
 
+  additionalRepos:
+    - owner: nubank
+      name: thunderduck-duckdb-extension
+
   defaults:
     image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/cicd/maven-builder-jdk21:latest
     serviceAccount: maven-read
@@ -67,19 +71,8 @@ spec:
       resources:
         cpu: 4
         memory: 8Gi
-      secrets:
-        - name: default-github-ssh-key
-          mountPath: /var/run/secrets/ssh
       steps:
-        - name: init-ssh-config
-          image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/cicd/cicd-http-client
-          run: init-ssh-config
         - uses: checkout
-        - name: init-submodules
-          run: |
-            #!/usr/bin/env bash
-            set -euo pipefail
-            git submodule update --init --recursive
         - name: install-cpp-tools
           run: |
             apt-get update -qq
