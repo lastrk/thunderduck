@@ -71,10 +71,10 @@ spec:
         - name: default-github-ssh-key
           mountPath: /var/run/secrets/ssh
       steps:
-        - uses: checkout
         - name: init-ssh-config
           image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/cicd/cicd-http-client
           run: init-ssh-config
+        - uses: checkout
         - name: init-submodules
           run: |
             #!/usr/bin/env bash
