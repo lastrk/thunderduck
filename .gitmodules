@@ -1,3 +1,4 @@
 [submodule "thunderduck-duckdb-extension"]
 	path = thunderduck-duckdb-extension
-	url = https://github.com/nubank/thunderduck-duckdb-extension.git
+	url = git@github.com:nubank/thunderduck-duckdb-extension.git
+	update = none

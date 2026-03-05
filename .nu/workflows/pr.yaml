@@ -1,0 +1,181 @@
+apiVersion: workflows.dev/v1alpha1
+kind: Workflow
+metadata:
+  namespace: pipelines
+spec:
+  description: |
+    Builds and tests Thunderduck for each pull request.
+    Covers both relaxed mode (no DuckDB extension) and strict mode (with extension).
+
+  branches:
+    - "*"
+    - "!$(workflow.repo.default-branch)"
+
+  concurrency:
+    strategy: keep-last
+    key: $(workflow.name)-$(workflow.branch)
+
+  additionalRepos:
+    - owner: nubank
+      name: thunderduck-duckdb-extension
+
+  defaults:
+    image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/cicd/maven-builder-jdk21:latest
+    serviceAccount: maven-read
+
+  tasks:
+
+    # ---------------------------------------------------------------------------
+    # Tier 1: Lint (advisory — no downstream task requires this)
+    # ---------------------------------------------------------------------------
+    lint:
+      resources:
+        cpu: 2
+        memory: 4Gi
+      steps:
+        - uses: checkout
+        - name: java-lint
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            mvn install -DskipTests -DskipITs -B -q
+            mvn checkstyle:check spotbugs:check pmd:check -B
+        - name: python-lint
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            apt-get install -y -qq python3-pip
+            pip3 install --break-system-packages ruff
+            ruff check tests/ scripts/
+
+    # ---------------------------------------------------------------------------
+    # Tier 1: Build (relaxed mode, no DuckDB extension)
+    # ---------------------------------------------------------------------------
+    build-relaxed:
+      resources:
+        cpu: 2
+        memory: 4Gi
+      steps:
+        - uses: checkout
+        - name: build
+          run: mvn clean package -DskipTests -B
+        - uses: save-artifact
+          options:
+            name: thunderduck-server
+            source: connect-server/target/
+
+    # ---------------------------------------------------------------------------
+    # Tier 1: Build (strict mode, with DuckDB extension)
+    # ---------------------------------------------------------------------------
+    build-strict:
+      resources:
+        cpu: 4
+        memory: 8Gi
+      secrets:
+        - name: default-github-ssh-key
+          mountPath: /var/run/secrets/ssh
+      steps:
+        - uses: checkout
+        - name: init-submodule
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            GIT_SSH_COMMAND="ssh -i /var/run/secrets/ssh/ssh-privatekey -o StrictHostKeyChecking=no" \
+              git submodule update --init --checkout --recursive thunderduck-duckdb-extension
+        - name: build
+          env:
+            CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            apt-get update -qq
+            apt-get install -y cmake ninja-build g++ build-essential
+            mvn clean package -DskipTests -B -Pbuild-extension
+        - uses: save-artifact
+          options:
+            name: thunderduck-server-strict
+            source: connect-server/target/
+
+    # ---------------------------------------------------------------------------
+    # Tier 2: Java unit tests
+    # ---------------------------------------------------------------------------
+    test-unit:
+      requires: [build-relaxed]
+      resources:
+        cpu: 2
+        memory: 4Gi
+      steps:
+        - uses: checkout
+        - name: unit-tests
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            mvn install -DskipTests -DskipITs -B -q
+            mvn test -B -pl tests
+
+    # ---------------------------------------------------------------------------
+    # Tier 2: Integration tests (relaxed mode)
+    # ---------------------------------------------------------------------------
+    test-integration-relaxed:
+      requires: [build-relaxed]
+      resources:
+        cpu: 4
+        memory: 12Gi
+      steps:
+        - uses: checkout
+        - uses: fetch-artifact
+          options:
+            name: thunderduck-server
+            destination: connect-server/target/
+        - &extract-spark
+          name: extract-spark
+          image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            echo "SPARK_HOME=${SPARK_HOME}"
+            echo "--- $SPARK_HOME/sbin/ ---"
+            ls "$SPARK_HOME/sbin/" 2>/dev/null || echo "(no sbin/)"
+            echo "--- $SPARK_HOME/bin/ ---"
+            ls "$SPARK_HOME/bin/" 2>/dev/null || echo "(no bin/)"
+            cp -r "$SPARK_HOME" spark-home
+            echo "Copy complete"
+        - &install-python-deps
+          name: install-python-deps
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            pip3 install --target .pip-packages -r tests/integration/requirements.txt
+        - name: integration-tests
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            export PYTHONPATH=$PWD/.pip-packages
+            export THUNDERDUCK_COMPAT_MODE=relaxed
+            export SPARK_HOME=$PWD/spark-home
+            ./tests/scripts/run-differential-tests-v2.sh --ci all
+
+    # ---------------------------------------------------------------------------
+    # Tier 2: Integration tests (strict mode)
+    # ---------------------------------------------------------------------------
+    test-integration-strict:
+      requires: [build-strict]
+      resources:
+        cpu: 4
+        memory: 12Gi
+      steps:
+        - uses: checkout
+        - uses: fetch-artifact
+          options:
+            name: thunderduck-server-strict
+            destination: connect-server/target/
+        - *extract-spark
+        - *install-python-deps
+        - name: integration-tests
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            export PYTHONPATH=$PWD/.pip-packages
+            export THUNDERDUCK_COMPAT_MODE=strict
+            export SPARK_HOME=$PWD/spark-home
+            ./tests/scripts/run-differential-tests-v2.sh --ci all

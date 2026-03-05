@@ -516,6 +516,21 @@ def dual_server_manager():
 
     if not (spark_ok and thunderduck_ok):
         manager.stop_both()
+        import sys
+        sys.stderr.write("\n" + "="*80 + "\n")
+        sys.stderr.write("FATAL: Failed to start servers for differential testing\n")
+        sys.stderr.write(f"  Spark reference:  {'OK' if spark_ok else 'FAILED'}\n")
+        sys.stderr.write(f"  Thunderduck:      {'OK' if thunderduck_ok else 'FAILED'}\n")
+        # Dump server log files if they exist
+        log_dir = manager.workspace_dir / "tests/integration/logs"
+        for log_file in ["server_stderr.log", "server_stdout.log"]:
+            path = log_dir / log_file
+            if path.exists():
+                sys.stderr.write(f"\n--- {log_file} (last 40 lines) ---\n")
+                lines = path.read_text().splitlines()
+                sys.stderr.write("\n".join(lines[-40:]) + "\n")
+        sys.stderr.write("="*80 + "\n")
+        sys.stderr.flush()
         pytest.exit("Failed to start both servers for differential testing", returncode=1)
 
     # Write PID file for external cleanup (run script, next-run orphan detection)

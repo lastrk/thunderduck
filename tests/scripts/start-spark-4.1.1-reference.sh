@@ -38,11 +38,6 @@ if pgrep -f "org.apache.spark.sql.connect.service.SparkConnectServer.*${SPARK_PO
     exit 0
 fi
 
-# Check if port is in use
-if lsof -Pi :${SPARK_PORT} -sTCP:LISTEN -t >/dev/null 2>&1; then
-    echo -e "${RED}ERROR: Port ${SPARK_PORT} is already in use${NC}"
-    exit 1
-fi
 
 # Create log directory
 SPARK_LOG_DIR="${SPARK_HOME}/work/logs"
@@ -60,7 +55,12 @@ if [ -n "$SPARK_WAREHOUSE_DIR" ]; then
     WAREHOUSE_CONF="--conf spark.sql.warehouse.dir=${SPARK_WAREHOUSE_DIR}"
 fi
 
-# Start Spark Connect server (no pipe to avoid subprocess issues)
+# Start Spark Connect server in the background.
+#
+# We explicitly use & because K8s Spark images run start-connect-server.sh in
+# the foreground (no daemon fork), which would block our script indefinitely.
+# Standard Spark distributions daemonize internally — the extra & is harmless
+# in that case (the shell exits immediately, and the JVM is already orphaned).
 #
 # Startup tuning for single-node local mode:
 #   spark.ui.enabled=false                              - skip Jetty web UI initialization
@@ -84,28 +84,10 @@ fi
     --conf spark.metrics.enabled=false \
     --conf spark.sql.streaming.forceDeleteTempCheckpointLocation=true \
     ${WAREHOUSE_CONF} \
-    > "${SPARK_LOG_DIR}/start.log" 2>&1
+    > "${SPARK_LOG_DIR}/start.log" 2>&1 &
 
-# Wait for server to start
-echo -e "${BLUE}Waiting for server to start...${NC}"
-MAX_WAIT=60
-WAITED=0
-while [ $WAITED -lt $MAX_WAIT ]; do
-    if pgrep -f "org.apache.spark.sql.connect.service.SparkConnectServer" > /dev/null; then
-        # Check if port is listening
-        if lsof -Pi :${SPARK_PORT} -sTCP:LISTEN -t >/dev/null 2>&1; then
-            echo -e "${GREEN}✓ Spark Connect server started successfully${NC}"
-            echo -e "${GREEN}  - Port: ${SPARK_PORT}${NC}"
-            echo -e "${GREEN}  - URL: sc://localhost:${SPARK_PORT}${NC}"
-            echo -e "${GREEN}  - Spark UI: disabled (spark.ui.enabled=false)${NC}"
-            echo -e "${BLUE}================================================================${NC}"
-            exit 0
-        fi
-    fi
-    sleep 1
-    WAITED=$((WAITED + 1))
-done
-
-echo -e "${RED}✗ Failed to start Spark Connect server within ${MAX_WAIT}s${NC}"
-echo -e "${RED}Check logs at: ${SPARK_LOG_DIR}/start.log${NC}"
-exit 1
+# Server is backgrounded — caller (DualServerManager.wait_for_port) handles readiness via TCP socket polling.
+echo -e "${GREEN}Spark Connect server process started on port ${SPARK_PORT}${NC}"
+echo -e "${BLUE}Logs: ${SPARK_LOG_DIR}/start.log${NC}"
+echo -e "${BLUE}================================================================${NC}"
+exit 0
