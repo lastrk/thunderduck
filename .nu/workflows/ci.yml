@@ -38,7 +38,7 @@ spec:
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
-            mvn install -DskipTests -B -q
+            mvn install -DskipTests -DskipITs -B -q
             mvn checkstyle:check spotbugs:check pmd:check -B
         - name: python-lint
           run: |
