@@ -1,8 +1,0 @@
-name: "CodeQL config"
-
-# Exclude Nubank-internal workflow files from CodeQL's actions-language extractor.
-# These use apiVersion: workflows.dev/v1alpha1 (not GitHub Actions format) and
-# cause CodeQL to error with "detected code written in GitHub Actions but could
-# not process any of it".
-paths-ignore:
-  - ".nu/"

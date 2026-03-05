@@ -8,7 +8,7 @@ spec:
     Runs on the default branch only.
 
   branches:
-    - "$(workflow.repo.default-branch)"
+    - "*" # testing
 
   additionalRepos:
     - owner: nubank
