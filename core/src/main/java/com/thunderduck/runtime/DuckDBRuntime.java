@@ -110,6 +110,8 @@ public class DuckDBRuntime implements AutoCloseable {
             }
         }
 
+        loadCommunityExtensions();
+
         logger.info("DuckDB runtime initialized with streaming results enabled");
     }
 
@@ -311,6 +313,33 @@ public class DuckDBRuntime implements AutoCloseable {
         } catch (SQLException e) {
             logger.warn("Failed to load bundled extensions: {}", e.getMessage());
             return false;
+        }
+    }
+
+    /**
+     * Load community DuckDB extensions listed in the {@code THUNDERDUCK_EXTENSIONS} env var.
+     *
+     * <p>Expected format: comma-separated extension names, e.g.
+     * {@code "delta,iceberg,unity_catalog"}. Failures are non-fatal — the server
+     * degrades gracefully if an extension is absent (e.g., outside the Docker image).
+     *
+     * <p>In the Docker image the entrypoint sets this env var by default to enable the
+     * pre-installed community extensions at startup.
+     */
+    private void loadCommunityExtensions() {
+        String extEnv = System.getenv("THUNDERDUCK_EXTENSIONS");
+        if (extEnv == null || extEnv.isBlank()) {
+            return;
+        }
+        for (String ext : extEnv.split(",")) {
+            String name = ext.strip();
+            if (name.isEmpty()) continue;
+            try (Statement stmt = connection.createStatement()) {
+                stmt.execute("LOAD '" + name + "'");
+                logger.info("Community extension '{}' loaded", name);
+            } catch (SQLException e) {
+                logger.warn("Community extension '{}' could not be loaded: {}", name, e.getMessage());
+            }
         }
     }
 
