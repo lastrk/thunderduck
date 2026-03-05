@@ -127,6 +127,13 @@ spec:
           options:
             name: thunderduck-server
             destination: connect-server/target/
+        - &extract-spark
+          name: extract-spark
+          image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            cp -r "$SPARK_HOME" spark-home
         - &install-python-deps
           name: install-python-deps
           run: |
@@ -134,12 +141,12 @@ spec:
             set -euo pipefail
             pip3 install --target .pip-packages -r tests/integration/requirements.txt
         - name: integration-tests
-          image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
             export PYTHONPATH=$PWD/.pip-packages
             export THUNDERDUCK_COMPAT_MODE=relaxed
+            export SPARK_HOME=$PWD/spark-home
             ./tests/scripts/run-differential-tests-v2.sh --ci all
 
     # ---------------------------------------------------------------------------
@@ -156,12 +163,13 @@ spec:
           options:
             name: thunderduck-server-strict
             destination: connect-server/target/
+        - *extract-spark
         - *install-python-deps
         - name: integration-tests
-          image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
             export PYTHONPATH=$PWD/.pip-packages
             export THUNDERDUCK_COMPAT_MODE=strict
+            export SPARK_HOME=$PWD/spark-home
             ./tests/scripts/run-differential-tests-v2.sh --ci all
