@@ -118,6 +118,7 @@ spec:
     # ---------------------------------------------------------------------------
     test-integration-relaxed:
       requires: [build-relaxed]
+      image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
       resources:
         cpu: 4
         memory: 12Gi
@@ -127,39 +128,18 @@ spec:
           options:
             name: thunderduck-server
             destination: connect-server/target/
-        - &install-python-and-spark
-          name: install-python-and-spark
+        - &install-python-deps
+          name: install-python-deps
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
-            apt-get update -qq
-            apt-get install -y python3-pip
             pip3 install --target .pip-packages -r tests/integration/requirements.txt
-            python3 - <<'EOF'
-import urllib.request, tarfile, os
-url = "https://archive.apache.org/dist/spark/spark-4.1.1/spark-4.1.1-bin-hadoop3.tgz"
-print("Downloading Spark 4.1.1...", flush=True)
-urllib.request.urlretrieve(url, "spark.tgz")
-print("Extracting...", flush=True)
-os.makedirs("spark-home", exist_ok=True)
-with tarfile.open("spark.tgz", "r:gz") as t:
-    members = []
-    for m in t.getmembers():
-        parts = m.name.split("/", 1)
-        if len(parts) > 1 and parts[1]:
-            m.name = parts[1]
-            members.append(m)
-    t.extractall("spark-home", members=members)
-os.remove("spark.tgz")
-print("Spark ready at spark-home/", flush=True)
-EOF
         - name: integration-tests
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
             export PYTHONPATH=$PWD/.pip-packages
             export THUNDERDUCK_COMPAT_MODE=relaxed
-            export SPARK_HOME=$PWD/spark-home
             ./tests/scripts/run-differential-tests-v2.sh --ci all
 
     # ---------------------------------------------------------------------------
@@ -167,6 +147,7 @@ EOF
     # ---------------------------------------------------------------------------
     test-integration-strict:
       requires: [build-strict]
+      image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
       resources:
         cpu: 4
         memory: 12Gi
@@ -176,12 +157,11 @@ EOF
           options:
             name: thunderduck-server-strict
             destination: connect-server/target/
-        - *install-python-and-spark
+        - *install-python-deps
         - name: integration-tests
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
             export PYTHONPATH=$PWD/.pip-packages
             export THUNDERDUCK_COMPAT_MODE=strict
-            export SPARK_HOME=$PWD/spark-home
             ./tests/scripts/run-differential-tests-v2.sh --ci all
