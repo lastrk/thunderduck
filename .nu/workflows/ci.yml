@@ -110,7 +110,7 @@ spec:
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
-            mvn install -DskipTests -B -q
+            mvn install -DskipTests -DskipITs -B -q
             mvn test -B -pl tests
 
     # ---------------------------------------------------------------------------
@@ -137,7 +137,7 @@ spec:
             mkdir -p /opt/spark
             curl -fsSL https://dlcdn.apache.org/spark/spark-4.1.1/spark-4.1.1-bin-hadoop3.tgz \
               | tar -xz -C /opt/spark --strip-components=1
-            pip3 install -r tests/integration/requirements.txt
+            pip3 install --break-system-packages -r tests/integration/requirements.txt
         - name: integration-tests
           env:
             THUNDERDUCK_COMPAT_MODE: relaxed
