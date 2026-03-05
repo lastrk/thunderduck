@@ -16,10 +16,13 @@ spec:
 
   defaults:
     image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/cicd/maven-builder-jdk21:latest
-    serviceAccount: maven-read   # ⚠ needs ECR push permissions — see Prerequisites
+    serviceAccount: maven-read
 
   tasks:
 
+    # ---------------------------------------------------------------------------
+    # Build (relaxed mode, no DuckDB extension)
+    # ---------------------------------------------------------------------------
     build-relaxed:
       resources:
         cpu: 2
@@ -33,6 +36,9 @@ spec:
             name: thunderduck-server
             source: connect-server/target/
 
+    # ---------------------------------------------------------------------------
+    # Build (strict mode, with DuckDB extension)
+    # ---------------------------------------------------------------------------
     build-strict:
       resources:
         cpu: 4
@@ -62,60 +68,51 @@ spec:
             name: thunderduck-server-strict
             source: connect-server/target/
 
-    build-docker:
-      requires: [build-relaxed, build-strict]
+    # ---------------------------------------------------------------------------
+    # Docker: relaxed image  (tags: relaxed, latest, <sha>)
+    # ---------------------------------------------------------------------------
+    build-docker-relaxed:
+      requires: [build-relaxed]
+      serviceAccount: ecr-write
       resources:
         cpu: 4
         memory: 8Gi
       steps:
         - uses: checkout
-
         - uses: fetch-artifact
           options:
             name: thunderduck-server
             destination: connect-server/target/
+        - uses: buildkit
+          options:
+            localContext: .
+            platform: [linux/amd64, linux/arm64]
+            filename: Dockerfile
+            destination:
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:relaxed
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:latest
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:$(workflow.head-commit)
 
+    # ---------------------------------------------------------------------------
+    # Docker: strict image  (tags: strict, <sha>-strict)
+    # ---------------------------------------------------------------------------
+    build-docker-strict:
+      requires: [build-strict]
+      serviceAccount: ecr-write
+      resources:
+        cpu: 4
+        memory: 8Gi
+      steps:
+        - uses: checkout
         - uses: fetch-artifact
           options:
             name: thunderduck-server-strict
-            destination: connect-server/target-strict/
-
-        - name: authenticate-ecr
-          run: |
-            #!/usr/bin/env bash
-            set -euo pipefail
-            aws ecr get-login-password --region us-east-1 \
-              | docker login --username AWS --password-stdin \
-                193814090748.dkr.ecr.us-east-1.amazonaws.com
-
-        - name: build-and-push-relaxed
-          run: |
-            #!/usr/bin/env bash
-            set -euo pipefail
-            REGISTRY=193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck
-            GIT_SHA=$(git rev-parse --short HEAD)
-            docker buildx create --use --name td-builder --platform linux/amd64,linux/arm64
-            docker buildx build \
-              --platform linux/amd64,linux/arm64 \
-              --build-arg JAR_FILE=connect-server/target/thunderduck-connect-server-0.1.0-SNAPSHOT.jar \
-              --tag "${REGISTRY}:relaxed" \
-              --tag "${REGISTRY}:latest" \
-              --tag "${REGISTRY}:${GIT_SHA}" \
-              --push \
-              .
-
-        - name: build-and-push-strict
-          run: |
-            #!/usr/bin/env bash
-            set -euo pipefail
-            REGISTRY=193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck
-            GIT_SHA=$(git rev-parse --short HEAD)
-            cp connect-server/target-strict/thunderduck-connect-server-0.1.0-SNAPSHOT.jar \
-               connect-server/target/thunderduck-connect-server-strict.jar
-            docker buildx build \
-              --platform linux/amd64,linux/arm64 \
-              --build-arg JAR_FILE=connect-server/target/thunderduck-connect-server-strict.jar \
-              --tag "${REGISTRY}:strict" \
-              --tag "${REGISTRY}:${GIT_SHA}-strict" \
-              --push \
-              .
+            destination: connect-server/target/
+        - uses: buildkit
+          options:
+            localContext: .
+            platform: [linux/amd64, linux/arm64]
+            filename: Dockerfile
+            destination:
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:strict
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:$(workflow.head-commit)-strict
