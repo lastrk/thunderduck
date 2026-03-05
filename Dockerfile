@@ -1,35 +1,43 @@
 # syntax=docker/dockerfile:1.7
 # ============================================================
-# Stage 1: Pre-install DuckDB community extensions
+# Stage 1: Pre-download DuckDB community extensions
+#
+# --platform=$BUILDPLATFORM ensures this stage always runs on the
+# native host CPU (never under QEMU), so curl can reach the network.
+# TARGETARCH tells us which platform we are building the final image
+# for, so we fetch the right extension binaries.
 # ============================================================
-FROM ubuntu:22.04 AS extensions-installer
+FROM --platform=$BUILDPLATFORM ubuntu:22.04 AS extensions-installer
 
 ARG DUCKDB_VERSION=1.4.4
 ARG TARGETARCH
+# Space-separated list of extensions to pre-download at image build time
+ARG DUCKDB_EXTENSIONS="iceberg delta unity_catalog"
 
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
-    curl ca-certificates unzip \
+    curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# Download DuckDB CLI matching the JDBC version
-RUN case "${TARGETARCH}" in \
-      "amd64") ARCH="amd64" ;; \
-      "arm64") ARCH="aarch64" ;; \
+# Map Docker TARGETARCH -> DuckDB platform identifier used in the extension
+# directory layout and on the extension download servers.
+RUN set -eux; \
+    case "${TARGETARCH}" in \
+      "amd64") PLATFORM="linux_amd64" ;; \
+      "arm64") PLATFORM="linux_arm64" ;; \
       *) echo "Unsupported arch: ${TARGETARCH}" && exit 1 ;; \
-    esac && \
-    curl -fsSL \
-      "https://github.com/duckdb/duckdb/releases/download/v${DUCKDB_VERSION}/duckdb_cli-linux-${ARCH}.zip" \
-      -o /tmp/duckdb_cli.zip && \
-    unzip /tmp/duckdb_cli.zip -d /usr/local/bin && \
-    chmod +x /usr/local/bin/duckdb && \
-    rm /tmp/duckdb_cli.zip
-
-# Extensions land in $HOME/.duckdb/extensions/v{version}/{platform}/
-ENV HOME=/opt/thunderduck
-RUN mkdir -p /opt/thunderduck
-
-# Pre-install community extensions (requires network at build time)
-RUN duckdb -c "INSTALL delta; INSTALL iceberg; INSTALL unity_catalog;"
+    esac; \
+    EXT_DIR="/opt/thunderduck/.duckdb/extensions/v${DUCKDB_VERSION}/${PLATFORM}"; \
+    mkdir -p "${EXT_DIR}"; \
+    for EXT in ${DUCKDB_EXTENSIONS}; do \
+      if ! curl -fsSL \
+           "https://extensions.duckdb.org/v${DUCKDB_VERSION}/${PLATFORM}/${EXT}.duckdb_extension.gz" \
+           -o "${EXT_DIR}/${EXT}.duckdb_extension.gz"; then \
+        curl -fsSL \
+          "https://community-extensions.duckdb.org/v${DUCKDB_VERSION}/${PLATFORM}/${EXT}.duckdb_extension.gz" \
+          -o "${EXT_DIR}/${EXT}.duckdb_extension.gz"; \
+      fi; \
+      gunzip "${EXT_DIR}/${EXT}.duckdb_extension.gz"; \
+    done
 
 # ============================================================
 # Stage 2: Runtime image
@@ -44,7 +52,7 @@ RUN groupadd -r -g 1001 thunderduck && \
     useradd -r -u 1001 -g thunderduck -d /opt/thunderduck -s /bin/bash thunderduck && \
     mkdir -p /opt/thunderduck
 
-# Copy pre-installed extensions from stage 1
+# Copy pre-downloaded extensions from stage 1
 COPY --from=extensions-installer /opt/thunderduck/.duckdb /opt/thunderduck/.duckdb
 
 # Copy JAR and entrypoint
