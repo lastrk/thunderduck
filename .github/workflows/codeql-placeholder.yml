@@ -6,6 +6,8 @@
 #
 # workflow_dispatch means this never fires automatically.
 on: workflow_dispatch
+permissions:
+  contents: read
 
 jobs:
   placeholder:
