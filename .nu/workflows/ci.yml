@@ -135,13 +135,31 @@ spec:
             apt-get update -qq
             apt-get install -y python3-pip
             pip3 install --target .pip-packages -r tests/integration/requirements.txt
+            python3 - <<'EOF'
+import urllib.request, tarfile, os
+url = "https://archive.apache.org/dist/spark/spark-4.1.1/spark-4.1.1-bin-hadoop3.tgz"
+print("Downloading Spark 4.1.1...", flush=True)
+urllib.request.urlretrieve(url, "spark.tgz")
+print("Extracting...", flush=True)
+os.makedirs("spark-home", exist_ok=True)
+with tarfile.open("spark.tgz", "r:gz") as t:
+    members = []
+    for m in t.getmembers():
+        parts = m.name.split("/", 1)
+        if len(parts) > 1 and parts[1]:
+            m.name = parts[1]
+            members.append(m)
+    t.extractall("spark-home", members=members)
+os.remove("spark.tgz")
+print("Spark ready at spark-home/", flush=True)
+EOF
         - name: integration-tests
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
             export PYTHONPATH=$PWD/.pip-packages
             export THUNDERDUCK_COMPAT_MODE=relaxed
-            export SPARK_HOME=$(python3 -c "import pyspark, os; print(os.path.dirname(pyspark.__file__))")
+            export SPARK_HOME=$PWD/spark-home
             ./tests/scripts/run-differential-tests-v2.sh --ci all
 
     # ---------------------------------------------------------------------------
@@ -165,5 +183,5 @@ spec:
             set -euo pipefail
             export PYTHONPATH=$PWD/.pip-packages
             export THUNDERDUCK_COMPAT_MODE=strict
-            export SPARK_HOME=$(python3 -c "import pyspark, os; print(os.path.dirname(pyspark.__file__))")
+            export SPARK_HOME=$PWD/spark-home
             ./tests/scripts/run-differential-tests-v2.sh --ci all
