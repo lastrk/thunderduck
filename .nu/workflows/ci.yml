@@ -135,15 +135,12 @@ spec:
             apt-get update -qq
             apt-get install -y python3 python3-pip
             pip3 install --break-system-packages -r tests/integration/requirements.txt
-            PYSPARK_HOME=$(python3 -c "import pyspark; import os; print(os.path.dirname(pyspark.__file__))")
-            ln -sf "$PYSPARK_HOME" /opt/spark
         - name: integration-tests
-          env:
-            THUNDERDUCK_COMPAT_MODE: relaxed
-            SPARK_HOME: /opt/spark
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
+            export THUNDERDUCK_COMPAT_MODE=relaxed
+            export SPARK_HOME=$(python3 -c "import pyspark, os; print(os.path.dirname(pyspark.__file__))")
             ./tests/scripts/run-differential-tests-v2.sh --ci all
 
     # ---------------------------------------------------------------------------
@@ -162,10 +159,9 @@ spec:
             destination: connect-server/target/
         - *install-python-and-spark
         - name: integration-tests
-          env:
-            THUNDERDUCK_COMPAT_MODE: strict
-            SPARK_HOME: /opt/spark
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
+            export THUNDERDUCK_COMPAT_MODE=strict
+            export SPARK_HOME=$(python3 -c "import pyspark, os; print(os.path.dirname(pyspark.__file__))")
             ./tests/scripts/run-differential-tests-v2.sh --ci all
