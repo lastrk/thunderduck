@@ -38,11 +38,6 @@ if pgrep -f "org.apache.spark.sql.connect.service.SparkConnectServer.*${SPARK_PO
     exit 0
 fi
 
-# Check if port is in use
-if lsof -Pi :${SPARK_PORT} -sTCP:LISTEN -t >/dev/null 2>&1; then
-    echo -e "${RED}ERROR: Port ${SPARK_PORT} is already in use${NC}"
-    exit 1
-fi
 
 # Create log directory
 SPARK_LOG_DIR="${SPARK_HOME}/work/logs"
@@ -91,26 +86,8 @@ fi
     ${WAREHOUSE_CONF} \
     > "${SPARK_LOG_DIR}/start.log" 2>&1 &
 
-# Wait for server to start
-echo -e "${BLUE}Waiting for server to start...${NC}"
-MAX_WAIT=60
-WAITED=0
-while [ $WAITED -lt $MAX_WAIT ]; do
-    if pgrep -f "org.apache.spark.sql.connect.service.SparkConnectServer" > /dev/null; then
-        # Check if port is listening
-        if lsof -Pi :${SPARK_PORT} -sTCP:LISTEN -t >/dev/null 2>&1; then
-            echo -e "${GREEN}✓ Spark Connect server started successfully${NC}"
-            echo -e "${GREEN}  - Port: ${SPARK_PORT}${NC}"
-            echo -e "${GREEN}  - URL: sc://localhost:${SPARK_PORT}${NC}"
-            echo -e "${GREEN}  - Spark UI: disabled (spark.ui.enabled=false)${NC}"
-            echo -e "${BLUE}================================================================${NC}"
-            exit 0
-        fi
-    fi
-    sleep 1
-    WAITED=$((WAITED + 1))
-done
-
-echo -e "${RED}✗ Failed to start Spark Connect server within ${MAX_WAIT}s${NC}"
-echo -e "${RED}Check logs at: ${SPARK_LOG_DIR}/start.log${NC}"
-exit 1
+# Server is backgrounded — caller (DualServerManager.wait_for_port) handles readiness via TCP socket polling.
+echo -e "${GREEN}Spark Connect server process started on port ${SPARK_PORT}${NC}"
+echo -e "${BLUE}Logs: ${SPARK_LOG_DIR}/start.log${NC}"
+echo -e "${BLUE}================================================================${NC}"
+exit 0
