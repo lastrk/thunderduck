@@ -133,7 +133,13 @@ spec:
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
+            echo "SPARK_HOME=${SPARK_HOME}"
+            echo "--- $SPARK_HOME/sbin/ ---"
+            ls "$SPARK_HOME/sbin/" 2>/dev/null || echo "(no sbin/)"
+            echo "--- $SPARK_HOME/bin/ ---"
+            ls "$SPARK_HOME/bin/" 2>/dev/null || echo "(no bin/)"
             cp -r "$SPARK_HOME" spark-home
+            echo "Copy complete"
         - &install-python-deps
           name: install-python-deps
           run: |
