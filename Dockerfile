@@ -34,7 +34,7 @@ RUN duckdb -c "INSTALL delta; INSTALL iceberg; INSTALL unity_catalog;"
 # ============================================================
 # Stage 2: Runtime image
 # ============================================================
-FROM eclipse-temurin:21-jre-jammy
+FROM 193814090748.dkr.ecr.us-east-1.amazonaws.com/services/java:jdk-21
 
 # Build arg: path to the shaded JAR (set by CI for each variant)
 ARG JAR_FILE=connect-server/target/thunderduck-connect-server-0.1.0-SNAPSHOT.jar
