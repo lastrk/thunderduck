@@ -1,6 +1,6 @@
 pytest>=8.0.0
 pytest-timeout>=2.1.0
-pyspark-client==4.1.1
+pyspark==4.1.1
 pandas>=2.0.0
 pyarrow>=11.0.0
 grpcio>=1.48.1
