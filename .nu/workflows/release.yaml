@@ -89,9 +89,8 @@ spec:
             platform: [linux/amd64, linux/arm64]
             filename: Dockerfile
             destination:
-              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:relaxed
-              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:latest
-              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:$(workflow.head-commit)
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/thunderduck:latest
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/thunderduck:$(workflow.head-commit)
 
     # ---------------------------------------------------------------------------
     # Docker: strict image  (tags: strict, <sha>-strict)
@@ -114,5 +113,5 @@ spec:
             platform: [linux/amd64, linux/arm64]
             filename: Dockerfile
             destination:
-              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:strict
-              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck:$(workflow.head-commit)-strict
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck-strict:latest
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/thunderduck-strict:$(workflow.head-commit)
