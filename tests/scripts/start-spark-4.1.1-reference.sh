@@ -60,7 +60,12 @@ if [ -n "$SPARK_WAREHOUSE_DIR" ]; then
     WAREHOUSE_CONF="--conf spark.sql.warehouse.dir=${SPARK_WAREHOUSE_DIR}"
 fi
 
-# Start Spark Connect server (no pipe to avoid subprocess issues)
+# Start Spark Connect server in the background.
+#
+# We explicitly use & because K8s Spark images run start-connect-server.sh in
+# the foreground (no daemon fork), which would block our script indefinitely.
+# Standard Spark distributions daemonize internally — the extra & is harmless
+# in that case (the shell exits immediately, and the JVM is already orphaned).
 #
 # Startup tuning for single-node local mode:
 #   spark.ui.enabled=false                              - skip Jetty web UI initialization
@@ -84,7 +89,7 @@ fi
     --conf spark.metrics.enabled=false \
     --conf spark.sql.streaming.forceDeleteTempCheckpointLocation=true \
     ${WAREHOUSE_CONF} \
-    > "${SPARK_LOG_DIR}/start.log" 2>&1
+    > "${SPARK_LOG_DIR}/start.log" 2>&1 &
 
 # Wait for server to start
 echo -e "${BLUE}Waiting for server to start...${NC}"
