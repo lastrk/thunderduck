@@ -118,7 +118,6 @@ spec:
     # ---------------------------------------------------------------------------
     test-integration-relaxed:
       requires: [build-relaxed]
-      image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
       resources:
         cpu: 4
         memory: 12Gi
@@ -130,11 +129,13 @@ spec:
             destination: connect-server/target/
         - &install-python-deps
           name: install-python-deps
+          image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
             pip3 install --target .pip-packages -r tests/integration/requirements.txt
         - name: integration-tests
+          image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
@@ -147,7 +148,6 @@ spec:
     # ---------------------------------------------------------------------------
     test-integration-strict:
       requires: [build-strict]
-      image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
       resources:
         cpu: 4
         memory: 12Gi
@@ -159,6 +159,7 @@ spec:
             destination: connect-server/target/
         - *install-python-deps
         - name: integration-tests
+          image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/spark:4.1.1-875846a61c83e75b2a172a3190cab212fc59a0ff
           run: |
             #!/usr/bin/env bash
             set -euo pipefail
