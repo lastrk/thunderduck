@@ -27,8 +27,36 @@ set -e
 THUNDERDUCK_PORT=15002
 SPARK_PORT=15003
 MARIMO_PORT=2718
-BENCH_THREADS=$(nproc)
-TOTAL_MEM_MB=$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 16384)
+BENCH_THREADS=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)
+
+# Read total physical memory cross-platform.
+# /proc/meminfo does not exist on macOS; fall back to sysctl.
+if [[ "$(uname)" == "Darwin" ]]; then
+    TOTAL_MEM_MB=$(( $(sysctl -n hw.memsize) / 1024 / 1024 ))
+else
+    TOTAL_MEM_MB=$(awk '/MemTotal/ {printf "%d", $2/1024}' /proc/meminfo 2>/dev/null || echo 16384)
+fi
+
+# Reserve 20% for OS, kernel buffers, and other processes.
+AVAILABLE_MEM_MB=$(( TOTAL_MEM_MB * 80 / 100 ))
+
+# Partition the available memory between both servers.
+#
+# Thunderduck: the JVM is a thin gRPC proxy — DuckDB native does the heavy
+# lifting.  Give the JVM a small heap and let DuckDB claim the bulk.
+# DuckDB limit is passed via -Dthunderduck.duckdb.memory_limit and overrides
+# the HardwareProfile auto-detection, which does not know about Spark running
+# alongside it.
+#
+#   JVM heap:   10% of available  (gRPC server + session bookkeeping)
+#   DuckDB:     45% of available  (vectorised query execution)
+#   Spark JVM:  45% of available  (driver + local executor in one process)
+#
+# DuckDB and Spark receive equal budgets so benchmark comparisons are not
+# skewed by one engine having more memory available than the other.
+TD_JVM_MB=$(( AVAILABLE_MEM_MB * 10 / 100 ))
+TD_DUCKDB_MB=$(( AVAILABLE_MEM_MB * 45 / 100 ))
+SPARK_DRIVER_MEMORY_MB=$(( AVAILABLE_MEM_MB * 45 / 100 ))
 
 # Colors
 RED='\033[0;31m'
@@ -378,15 +406,20 @@ start_thunderduck() {
 
     mkdir -p "$LOG_DIR"
 
-    # JVM flags for Apache Arrow — no artificial resource caps
+    # JVM flags for Apache Arrow.
+    # -Xmx is intentionally small: the JVM is a gRPC proxy; DuckDB native
+    # handles all query execution and is allocated via -Dthunderduck.duckdb.memory_limit.
     local JAVA_OPTS="
-        -Xmx${TOTAL_MEM_MB}m
+        -Xmx${TD_JVM_MB}m
         -XX:+UseG1GC
         -XX:MaxGCPauseMillis=200
+        -Dthunderduck.duckdb.memory_limit=${TD_DUCKDB_MB}MB
         --add-opens=java.base/java.nio=org.apache.arrow.memory.core,ALL-UNNAMED
         --add-opens=java.base/java.nio=ALL-UNNAMED
         --add-opens=java.base/sun.nio.ch=ALL-UNNAMED
     "
+
+    echo "Memory allocation: JVM=${TD_JVM_MB}MB, DuckDB=${TD_DUCKDB_MB}MB (of ${AVAILABLE_MEM_MB}MB available)"
 
     echo "Starting Thunderduck on port $THUNDERDUCK_PORT..."
 
@@ -429,9 +462,8 @@ start_spark_reference() {
         return
     fi
 
-    # No artificial resource caps — let Spark use all available hardware
     export SPARK_MASTER="local[${BENCH_THREADS}]"
-    export SPARK_DRIVER_MEMORY="${TOTAL_MEM_MB}m"
+    export SPARK_DRIVER_MEMORY="${SPARK_DRIVER_MEMORY_MB}m"
 
     echo "Starting Spark reference on port $SPARK_PORT (${SPARK_DRIVER_MEMORY} driver memory, local[${BENCH_THREADS}])..."
 
