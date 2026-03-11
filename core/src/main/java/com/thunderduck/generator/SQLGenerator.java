@@ -2926,7 +2926,13 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
             return;
         }
         String sparkName = Project.buildSparkColumnName(expr);
-        if (sparkName != null && !sparkName.equals(exprSQL)) {
+        // Always emit the explicit alias when we have a Spark-style column name.
+        // Previously we skipped the alias when sparkName.equals(exprSQL), relying on
+        // DuckDB to auto-name the column identically. DuckDB 1.5.0 changed DECIMAL
+        // auto-naming to include spaces (e.g., DECIMAL(15, 4) instead of DECIMAL(15,4)),
+        // causing a mismatch with Spark's naming convention (no spaces). Always emitting
+        // the alias makes column naming DuckDB-version-agnostic.
+        if (sparkName != null) {
             sql.append(" AS ");
             sql.append(SQLQuoting.quoteIdentifier(sparkName));
         }
