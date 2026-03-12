@@ -167,9 +167,7 @@ public class DuckDBRuntime implements AutoCloseable {
             // Register Spark-compatible UDF macros not available natively in DuckDB
             registerSparkCompatMacros(stmt);
 
-            logger.debug("DuckDB configured: memory={}, threads={}, cores={}",
-                hardware.recommendedMemoryLimit(), hardware.recommendedThreadCount(),
-                hardware.cpuCores());
+            logger.info("DuckDB configured: {}", hardware);
         }
     }
 

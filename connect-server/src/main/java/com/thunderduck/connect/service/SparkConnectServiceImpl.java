@@ -429,6 +429,21 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
 
                 session.registerTempView(viewName, logicalPlan);
 
+                // Cache the view schema so inferTableSchema() can return it without a
+                // DESCRIBE round-trip on every subsequent AnalyzePlan + ExecutePlan call.
+                // Without this, every query runs 2 × (tables in query) DESCRIBE queries,
+                // adding ~5-10ms of fixed overhead per table that becomes the dominant cost
+                // on fast (e.g. uncompressed) queries.
+                try {
+                    StructType viewSchema = logicalPlan.schema();
+                    if (viewSchema != null && viewSchema.size() > 0) {
+                        session.cacheViewSchema(viewName, viewSchema);
+                        logger.debug("Cached view schema for '{}': {} fields", viewName, viewSchema.size());
+                    }
+                } catch (Exception e) {
+                    logger.debug("Could not cache view schema for '{}': {}", viewName, e.getMessage());
+                }
+
                 // Generate SQL from the plan and create DuckDB view
                 // NOTE: We use non-temp views because DuckDB temp views are connection-scoped,
                 // and our connection pool means different requests may use different connections.

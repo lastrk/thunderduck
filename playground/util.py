@@ -46,7 +46,9 @@ TPCDS_TABLES = [
 ]
 
 
-def generate_tpch_data(base_dir: Path, scale_factor: float = 1.0) -> Path:
+def generate_tpch_data(
+    base_dir: Path, scale_factor: float = 1.0, compression: str = "snappy"
+) -> Path:
     """Generate TPC-H parquet data using DuckDB's tpch extension.
 
     Uses a temporary disk-backed database to handle large scale factors
@@ -55,11 +57,17 @@ def generate_tpch_data(base_dir: Path, scale_factor: float = 1.0) -> Path:
     Args:
         base_dir: Parent directory (a tpch_sf{scale_factor} subdirectory is created).
         scale_factor: TPC-H scale factor (1.0 ~ 1 GB, 10.0 ~ 10 GB, etc.).
+        compression: Parquet compression codec ('snappy', 'zstd', 'gzip', 'none').
+                     Use 'none' to isolate pure vectorized-compute performance from
+                     decompression bandwidth.  'snappy' (default) matches production
+                     workloads but can mask DuckDB's advantage on M-series Macs where
+                     both engines saturate the same memory bandwidth ceiling.
 
     Returns:
         Path to the generated data directory.
     """
-    output_dir = base_dir / f"tpch_sf{scale_factor}"
+    suffix = "" if compression == "snappy" else f"_{compression}"
+    output_dir = base_dir / f"tpch_sf{scale_factor}{suffix}"
     output_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"Generating TPC-H data (SF={scale_factor})...")
@@ -84,7 +92,8 @@ def generate_tpch_data(base_dir: Path, scale_factor: float = 1.0) -> Path:
         for table in TPCH_TABLES:
             output_file = output_dir / f"{table}.parquet"
             print(f"  Exporting {table}...")
-            conn.execute(f"COPY {table} TO '{output_file}' (FORMAT PARQUET);")
+            codec = compression.upper() if compression != "none" else "UNCOMPRESSED"
+            conn.execute(f"COPY {table} TO '{output_file}' (FORMAT PARQUET, COMPRESSION {codec});")
             size_mb = output_file.stat().st_size / (1024 * 1024)
             total_size += size_mb
             count = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
@@ -165,17 +174,25 @@ def find_best_tpcds_data_dir(generated_data_dir: Path):
     return None, None
 
 
-def find_best_data_dir(generated_data_dir: Path, fallback_data_dir: Path):
+def find_best_data_dir(
+    generated_data_dir: Path, fallback_data_dir: Path, compression: str = "snappy"
+):
     """Find the best available TPC-H data directory.
 
-    Checks generated data at scale factors 20, 10, 1, and 0.1 (largest first),
-    then falls back to the default small dataset.
+    Checks generated data at scale factors 20, 10, 1, and 0.1 (largest first)
+    for the given compression codec, then falls back to the default small dataset.
+
+    Args:
+        generated_data_dir: Directory containing generated tpch_sf* subdirectories.
+        fallback_data_dir: Fallback directory with pre-bundled SF0.01 data.
+        compression: Codec used when the data was generated ('snappy', 'none', etc.).
 
     Returns:
         Tuple of (data_dir, scale_factor) or (None, None) if nothing found.
     """
+    suffix = "" if compression == "snappy" else f"_{compression}"
     for sf in [20.0, 10.0, 1.0, 0.1]:
-        sf_dir = generated_data_dir / f"tpch_sf{sf}"
+        sf_dir = generated_data_dir / f"tpch_sf{sf}{suffix}"
         if sf_dir.exists() and (sf_dir / "lineitem.parquet").exists():
             return sf_dir, sf
     if fallback_data_dir.exists():
@@ -200,10 +217,15 @@ def load_tables(spark, data_dir, tables=None):
 
 
 def warmup_tables(spark, tables=None):
-    """Force a full scan of every table to prime the OS page cache.
+    """Force a full column scan of every table to prime the OS page cache.
 
-    Calls .count() on each table, which reads all parquet metadata and at
-    least one column per row group.
+    Uses count(col) on every column rather than count(*). count(*) on a
+    parquet file exploits row-count statistics stored in the file footer
+    and does not read any column data pages — so it never primes the cache
+    for the columns the benchmark queries will actually access.
+
+    count(col) counts non-null values, which requires reading each column's
+    data pages and populates the OS page cache for subsequent timed runs.
 
     Args:
         spark: SparkSession to warm up.
@@ -212,7 +234,10 @@ def warmup_tables(spark, tables=None):
     if tables is None:
         tables = TPCH_TABLES
     for table in tables:
-        spark.table(table).count()
+        cols = spark.table(table).columns
+        # Backtick-quote column names to handle reserved words / special chars
+        exprs = ", ".join(f"count(`{c}`)" for c in cols)
+        spark.sql(f"SELECT {exprs} FROM {table}").collect()
 
 
 def load_tables_duckdb(conn, data_dir, tables=None):
@@ -233,7 +258,10 @@ def load_tables_duckdb(conn, data_dir, tables=None):
 
 
 def warmup_tables_duckdb(conn, tables=None):
-    """Force a full scan of every DuckDB table to prime the OS page cache.
+    """Force a full column scan of every DuckDB table to prime the OS page cache.
+
+    Uses count(col) on every column rather than count(*), which only reads
+    parquet footer statistics and does not touch column data pages.
 
     Args:
         conn: DuckDB connection.
@@ -242,11 +270,23 @@ def warmup_tables_duckdb(conn, tables=None):
     if tables is None:
         tables = TPCH_TABLES
     for table in tables:
-        conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()
+        cols = [row[0] for row in conn.execute(f"DESCRIBE {table}").fetchall()]
+        exprs = ", ".join(f'count("{c}")' for c in cols)
+        conn.execute(f"SELECT {exprs} FROM {table}").fetchone()
 
 
 def compare_results(df_td, df_ref, title="Comparison"):
     """Execute a query on both engines, compare results and timing.
+
+    Runs each query once on both engines (per-query warmup) before measuring,
+    so the OS page cache is primed with exactly the columns this query reads.
+    Without this step the first engine always pays a cold-read I/O penalty
+    while the second benefits from the warmed cache — systematically biasing
+    every comparison regardless of which engine is actually faster.
+
+    Warmup order: Spark first, then Thunderduck.
+    Measurement order: Thunderduck first, then Spark.
+    Both engines therefore see a warm cache when timed.
 
     Args:
         df_td: DataFrame from Thunderduck session.
@@ -256,12 +296,18 @@ def compare_results(df_td, df_ref, title="Comparison"):
     Returns:
         Dictionary with timing and result comparison.
     """
-    # Execute Thunderduck
+    # Per-query warmup: prime the OS page cache with the exact data this
+    # query reads. Running both engines ensures neither pays a cold-read
+    # penalty during the timed measurement below.
+    df_ref.collect()
+    df_td.collect()
+
+    # Execute Thunderduck (warm cache)
     start_td = time.time()
     result_td = df_td.toPandas()
     time_td = time.time() - start_td
 
-    # Execute Spark
+    # Execute Spark (warm cache)
     start_ref = time.time()
     result_ref = df_ref.toPandas()
     time_ref = time.time() - start_ref

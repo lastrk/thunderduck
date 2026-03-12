@@ -106,16 +106,23 @@ public class HardwareProfile {
     /**
      * Returns the recommended memory limit for DuckDB.
      *
-     * <p>DuckDB recommends to use 4GB per thread, but we cap it at 80% of the total RAM available.
-     * See https://duckdb.org/docs/stable/guides/performance/environment#memory
-     * @return the memory limit string (e.g., "8GB", "512MB")
+     * <p>Uses 80% of total physical RAM, leaving the remainder for the OS, JVM heap,
+     * and other processes. The previous cap of {@code 4 GB × core count} was removed:
+     * that heuristic assumed lightly-loaded machines and severely under-allocated memory
+     * on machines with many cores but proportionally more RAM (e.g. 16-core/128 GB),
+     * causing DuckDB to spill large intermediates to disk unnecessarily.
+     *
+     * <p>Override via {@code -Dthunderduck.duckdb.memory_limit=32GB}.
+     *
+     * @see <a href="https://duckdb.org/docs/stable/guides/performance/environment#memory">DuckDB memory docs</a>
+     * @return the memory limit string (e.g., "38GB", "512MB")
      */
     public String recommendedMemoryLimit() {
         String override = System.getProperty("thunderduck.duckdb.memory_limit");
         if (override != null) {
             return override;
         }
-        long limitBytes = Math.min((totalMemoryBytes * 4) / 5, cpuCores * 4L * 1024 * 1024 * 1024);
+        long limitBytes = (totalMemoryBytes * 4) / 5;
         return formatBytes(limitBytes);
     }
 
