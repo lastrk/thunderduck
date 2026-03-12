@@ -2925,6 +2925,12 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
         if (expr instanceof com.thunderduck.expression.RawSQLExpression) {
             return;
         }
+        // Don't add another alias if the SQL already contains an embedded quoted alias
+        // (e.g., explode(map) expands to "unnest(map_keys(...)) AS "key", unnest(map_values(...)) AS "value"").
+        // Adding a second AS would produce invalid SQL.
+        if (exprSQL.contains(" AS \"")) {
+            return;
+        }
         String sparkName = Project.buildSparkColumnName(expr);
         // Always emit the explicit alias when we have a Spark-style column name.
         // Previously we skipped the alias when sparkName.equals(exprSQL), relying on
