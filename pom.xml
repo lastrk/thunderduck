@@ -19,6 +19,11 @@
         <!-- Dependency versions -->
         <!-- Upgraded to 1.5.5.0 (Mars 2026) to match extension DuckDB version -->
         <duckdb.version>1.5.0.0</duckdb.version>
+
+        <!-- Extension binary release (downloaded from GitHub Releases) -->
+        <extension.repo>nubank/thunderduck-duckdb-extension</extension.repo>
+        <extension.tag>duckdb1.5.0-ext3</extension.tag>
+        <extension.name>thdck_spark_funcs</extension.name>
         <arrow.version>18.3.0</arrow.version>
         <spark.version>4.1.1</spark.version>
         <!-- Updated to match Spark 4.1.1 for binary compatibility -->
@@ -291,7 +296,7 @@
             </build>
         </profile>
 
-        <!-- Build Extension Profile (builds and bundles DuckDB extension) -->
+        <!-- Build Extension Profile (downloads pre-built DuckDB extension binaries for all platforms) -->
         <profile>
             <id>build-extension</id>
             <build>
@@ -302,105 +307,100 @@
                         <version>3.1.0</version>
                         <executions>
                             <execution>
-                                <id>build-duckdb-extension</id>
+                                <id>download-extension-binaries</id>
                                 <phase>generate-resources</phase>
                                 <goals>
                                     <goal>run</goal>
                                 </goals>
                                 <configuration>
                                     <target>
-                                        <!-- Validate extension directory exists -->
-                                        <available file="${maven.multiModuleProjectDirectory}/thunderduck-duckdb-extension/CMakeLists.txt"
-                                                  property="extension.dir.exists"/>
-                                        <fail unless="extension.dir.exists"
-                                              message="thunderduck-duckdb-extension/CMakeLists.txt not found. Extension source missing."/>
+                                        <echo message="Downloading extension binaries from ${extension.repo} tag ${extension.tag}"/>
 
-                                        <!-- Platform detection using Ant conditions -->
-                                        <condition property="extension.platform" value="linux_amd64">
-                                            <and>
-                                                <os family="unix"/>
-                                                <not><os family="mac"/></not>
-                                                <or>
-                                                    <equals arg1="${os.arch}" arg2="amd64"/>
-                                                    <equals arg1="${os.arch}" arg2="x86_64"/>
-                                                </or>
-                                            </and>
-                                        </condition>
-                                        <condition property="extension.platform" value="linux_arm64">
-                                            <and>
-                                                <os family="unix"/>
-                                                <not><os family="mac"/></not>
-                                                <equals arg1="${os.arch}" arg2="aarch64"/>
-                                            </and>
-                                        </condition>
-                                        <condition property="extension.platform" value="osx_arm64">
-                                            <and>
-                                                <os family="mac"/>
-                                                <equals arg1="${os.arch}" arg2="aarch64"/>
-                                            </and>
-                                        </condition>
-                                        <condition property="extension.platform" value="osx_amd64">
-                                            <and>
-                                                <os family="mac"/>
-                                                <or>
-                                                    <equals arg1="${os.arch}" arg2="x86_64"/>
-                                                    <equals arg1="${os.arch}" arg2="amd64"/>
-                                                </or>
-                                            </and>
-                                        </condition>
+                                        <!-- Download all 4 platform binaries for universal JAR.
+                                             Uses gh CLI for authenticated access to GitHub Releases.
+                                             Each platform binary is renamed from the release asset name
+                                             (thdck_spark_funcs-PLATFORM.duckdb_extension) to the runtime
+                                             name (thdck_spark_funcs.duckdb_extension) in its platform dir. -->
 
-                                        <!-- Fail if platform couldn't be detected -->
-                                        <fail unless="extension.platform"
-                                              message="Could not detect platform. os.name=${os.name}, os.arch=${os.arch}"/>
-
-                                        <echo message="Building DuckDB extension for platform: ${extension.platform}"/>
-
-                                        <!-- Configure: use DuckDB as CMake source with our extension config.
-                                             Build is incremental - thunderduck-duckdb-extension/build/release/ persists across
-                                             mvn clean, so only the first build compiles DuckDB core (~2-5 min).
-                                             Subsequent builds only recompile changed extension files (seconds). -->
-                                        <exec executable="cmake" dir="${maven.multiModuleProjectDirectory}/thunderduck-duckdb-extension"
-                                              failonerror="true">
-                                            <arg value="-G"/>
-                                            <arg value="Ninja"/>
-                                            <arg value="-DFORCE_COLORED_OUTPUT=1"/>
-                                            <arg value="-DEXTENSION_STATIC_BUILD=1"/>
-                                            <arg value="-DDUCKDB_EXTENSION_CONFIGS=${maven.multiModuleProjectDirectory}/thunderduck-duckdb-extension/extension_config.cmake"/>
-                                            <arg value="-DCMAKE_BUILD_TYPE=Release"/>
-                                            <arg value="-S"/>
-                                            <arg value="${maven.multiModuleProjectDirectory}/thunderduck-duckdb-extension/duckdb"/>
-                                            <arg value="-B"/>
-                                            <arg value="${maven.multiModuleProjectDirectory}/thunderduck-duckdb-extension/build/release"/>
+                                        <!-- linux_amd64 -->
+                                        <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64"/>
+                                        <exec executable="gh" failonerror="true">
+                                            <arg value="release"/>
+                                            <arg value="download"/>
+                                            <arg value="${extension.tag}"/>
+                                            <arg value="--repo"/>
+                                            <arg value="${extension.repo}"/>
+                                            <arg value="--pattern"/>
+                                            <arg value="${extension.name}-linux_amd64.duckdb_extension"/>
+                                            <arg value="--dir"/>
+                                            <arg value="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64"/>
+                                            <arg value="--skip-existing"/>
                                         </exec>
+                                        <move file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/${extension.name}-linux_amd64.duckdb_extension"
+                                              tofile="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/${extension.name}.duckdb_extension"
+                                              failonerror="false"/>
 
-                                        <!-- Build (incremental - only recompiles changed files).
-                                             Limit parallelism to 4 jobs to avoid OOM on machines with
-                                             limited RAM (DuckDB unity build units are memory-hungry). -->
-                                        <exec executable="cmake" dir="${maven.multiModuleProjectDirectory}/thunderduck-duckdb-extension"
-                                              failonerror="true">
-                                            <arg value="--build"/>
-                                            <arg value="${maven.multiModuleProjectDirectory}/thunderduck-duckdb-extension/build/release"/>
-                                            <arg value="--config"/>
-                                            <arg value="Release"/>
-                                            <arg value="--parallel"/>
-                                            <arg value="4"/>
+                                        <!-- linux_arm64 -->
+                                        <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64"/>
+                                        <exec executable="gh" failonerror="true">
+                                            <arg value="release"/>
+                                            <arg value="download"/>
+                                            <arg value="${extension.tag}"/>
+                                            <arg value="--repo"/>
+                                            <arg value="${extension.repo}"/>
+                                            <arg value="--pattern"/>
+                                            <arg value="${extension.name}-linux_arm64.duckdb_extension"/>
+                                            <arg value="--dir"/>
+                                            <arg value="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64"/>
+                                            <arg value="--skip-existing"/>
                                         </exec>
+                                        <move file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64/${extension.name}-linux_arm64.duckdb_extension"
+                                              tofile="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64/${extension.name}.duckdb_extension"
+                                              failonerror="false"/>
 
-                                        <!-- Verify output exists -->
-                                        <available file="${maven.multiModuleProjectDirectory}/thunderduck-duckdb-extension/build/release/extension/thdck_spark_funcs/thdck_spark_funcs.duckdb_extension"
-                                                  property="extension.built"/>
-                                        <fail unless="extension.built"
-                                              message="Extension build completed but output file not found. Check DuckDB version alignment."/>
+                                        <!-- osx_amd64 -->
+                                        <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64"/>
+                                        <exec executable="gh" failonerror="true">
+                                            <arg value="release"/>
+                                            <arg value="download"/>
+                                            <arg value="${extension.tag}"/>
+                                            <arg value="--repo"/>
+                                            <arg value="${extension.repo}"/>
+                                            <arg value="--pattern"/>
+                                            <arg value="${extension.name}-osx_amd64.duckdb_extension"/>
+                                            <arg value="--dir"/>
+                                            <arg value="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64"/>
+                                            <arg value="--skip-existing"/>
+                                        </exec>
+                                        <move file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64/${extension.name}-osx_amd64.duckdb_extension"
+                                              tofile="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64/${extension.name}.duckdb_extension"
+                                              failonerror="false"/>
 
-                                        <!-- Create target directory -->
-                                        <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/${extension.platform}"/>
+                                        <!-- osx_arm64 -->
+                                        <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64"/>
+                                        <exec executable="gh" failonerror="true">
+                                            <arg value="release"/>
+                                            <arg value="download"/>
+                                            <arg value="${extension.tag}"/>
+                                            <arg value="--repo"/>
+                                            <arg value="${extension.repo}"/>
+                                            <arg value="--pattern"/>
+                                            <arg value="${extension.name}-osx_arm64.duckdb_extension"/>
+                                            <arg value="--dir"/>
+                                            <arg value="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64"/>
+                                            <arg value="--skip-existing"/>
+                                        </exec>
+                                        <move file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64/${extension.name}-osx_arm64.duckdb_extension"
+                                              tofile="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64/${extension.name}.duckdb_extension"
+                                              failonerror="false"/>
 
-                                        <!-- Copy extension to resources -->
-                                        <copy file="${maven.multiModuleProjectDirectory}/thunderduck-duckdb-extension/build/release/extension/thdck_spark_funcs/thdck_spark_funcs.duckdb_extension"
-                                              tofile="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/${extension.platform}/thdck_spark_funcs.duckdb_extension"
-                                              overwrite="true"/>
+                                        <!-- Verify at least one binary was downloaded -->
+                                        <available file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/${extension.name}.duckdb_extension"
+                                                  property="extension.downloaded"/>
+                                        <fail unless="extension.downloaded"
+                                              message="Extension download failed. Check gh CLI auth and release tag ${extension.tag} on ${extension.repo}."/>
 
-                                        <echo message="Extension bundled at: core/src/main/resources/extensions/${extension.platform}/thdck_spark_funcs.duckdb_extension"/>
+                                        <echo message="Extension binaries downloaded for all platforms into core/src/main/resources/extensions/"/>
                                     </target>
                                 </configuration>
                             </execution>
