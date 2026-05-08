@@ -245,7 +245,28 @@ check_prerequisites() {
 }
 
 # ------------------------------------------------------------------------------
-# Step 2: Setup Python virtual environment
+# Step 2: Ensure git submodules are initialized
+# ------------------------------------------------------------------------------
+
+ensure_submodules() {
+    print_header "Checking Git Submodules"
+
+    if [ -f "$PROJECT_ROOT/thunderduck-duckdb-extension/CMakeLists.txt" ]; then
+        echo -e "${GREEN}✓ Submodules already initialized${NC}"
+    else
+        echo "Initializing git submodules..."
+        cd "$PROJECT_ROOT"
+        git submodule update --init --recursive
+        if [ -f "$PROJECT_ROOT/thunderduck-duckdb-extension/CMakeLists.txt" ]; then
+            echo -e "${GREEN}✓ Submodules initialized${NC}"
+        else
+            echo -e "${YELLOW}! Submodule init failed — extension build will be skipped${NC}"
+        fi
+    fi
+}
+
+# ------------------------------------------------------------------------------
+# Step 3: Setup Python virtual environment
 # ------------------------------------------------------------------------------
 
 ensure_python_deps() {
@@ -269,28 +290,21 @@ ensure_python_deps() {
 }
 
 # ------------------------------------------------------------------------------
-# Step 3: Build Thunderduck if needed
+# Step 4: Build Thunderduck if needed
 # ------------------------------------------------------------------------------
 
-# The Spark-compat extension is now downloaded as a prebuilt binary by Maven —
-# no C++ toolchain required. Default to the strict (with-extension) build so
-# users get full Spark type parity out of the box. Set THUNDERDUCK_RELAXED=1
-# to skip the extension downloads (smaller JAR, ~85% Spark compat).
-should_build_extension() {
-    [ "${THUNDERDUCK_RELAXED:-0}" != "1" ]
-}
-
-run_build() {
-    cd "$PROJECT_ROOT"
-    if should_build_extension; then
-        echo "Building with Spark compatibility extension (strict mode)..."
-        mvn clean package -DskipTests -Pbuild-extension
-        echo -e "${GREEN}✓ Build complete (strict mode enabled)${NC}"
-    else
-        echo "Building without extension (relaxed mode, THUNDERDUCK_RELAXED=1)..."
-        mvn clean package -DskipTests -pl connect-server -am
-        echo -e "${GREEN}✓ Build complete (relaxed mode only)${NC}"
+can_build_extension() {
+    # Extension build requires cmake, a C++ compiler, and initialized submodule
+    if ! command -v cmake &> /dev/null; then
+        return 1
     fi
+    if ! command -v c++ &> /dev/null && ! command -v g++ &> /dev/null; then
+        return 1
+    fi
+    if [ ! -f "$PROJECT_ROOT/thunderduck-duckdb-extension/CMakeLists.txt" ]; then
+        return 1
+    fi
+    return 0
 }
 
 build_if_needed() {
@@ -298,7 +312,16 @@ build_if_needed() {
 
     if [ "$FORCE_REBUILD" = true ]; then
         echo "Force rebuild requested..."
-        run_build
+        cd "$PROJECT_ROOT"
+        if can_build_extension; then
+            echo "C++ toolchain found — building with Spark compatibility extension..."
+            mvn clean package -DskipTests -Pbuild-extension
+            echo -e "${GREEN}✓ Build complete (strict mode enabled)${NC}"
+        else
+            echo "No C++ toolchain — building without extension (relaxed mode only)..."
+            mvn clean package -DskipTests -pl connect-server -am
+            echo -e "${GREEN}✓ Build complete (relaxed mode only)${NC}"
+        fi
         return
     fi
 
@@ -310,15 +333,26 @@ build_if_needed() {
     if [ "$NO_BUILD" = true ]; then
         echo -e "${RED}✗ JAR not found and --no-build specified${NC}"
         echo "  Expected: $THUNDERDUCK_JAR"
-        echo "  Run: mvn package -DskipTests -Pbuild-extension"
+        echo "  Run: mvn package -DskipTests -pl connect-server -am"
         exit 1
     fi
 
     echo "Building Thunderduck (this may take a minute)..."
-    run_build
-    if [ ! -f "$THUNDERDUCK_JAR" ]; then
-        echo -e "${RED}✗ Build failed - JAR not found${NC}"
-        exit 1
+    cd "$PROJECT_ROOT"
+    if can_build_extension; then
+        echo "C++ toolchain found — building with Spark compatibility extension..."
+        mvn clean package -DskipTests -Pbuild-extension
+        echo -e "${GREEN}✓ Build complete (strict mode enabled)${NC}"
+    else
+        echo "No C++ toolchain — building without extension (relaxed mode only)..."
+        echo "  Install cmake + C++ compiler for strict Spark type parity"
+        mvn package -DskipTests -pl connect-server -am
+        if [ -f "$THUNDERDUCK_JAR" ]; then
+            echo -e "${GREEN}✓ Build complete (relaxed mode only)${NC}"
+        else
+            echo -e "${RED}✗ Build failed - JAR not found${NC}"
+            exit 1
+        fi
     fi
 }
 
@@ -514,6 +548,7 @@ main() {
     print_header "Thunderduck Interactive Playground"
 
     check_prerequisites
+    ensure_submodules
     ensure_python_deps
     build_if_needed
     check_ports
