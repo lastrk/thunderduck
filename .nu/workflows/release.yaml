@@ -1,0 +1,117 @@
+apiVersion: workflows.dev/v1alpha1
+kind: Workflow
+metadata:
+  namespace: pipelines
+spec:
+  description: |
+    Builds and publishes Thunderduck Docker images (relaxed and strict) to ECR.
+    Runs on the default branch only.
+
+  branches:
+    - "$(workflow.repo.default-branch)"
+
+  additionalRepos:
+    - owner: nubank
+      name: thunderduck-duckdb-extension
+
+  defaults:
+    image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/cicd/maven-builder-jdk21:latest
+    serviceAccount: maven-read
+
+  tasks:
+
+    # ---------------------------------------------------------------------------
+    # Build (relaxed mode, no DuckDB extension)
+    # ---------------------------------------------------------------------------
+    build-relaxed:
+      resources:
+        cpu: 2
+        memory: 4Gi
+      steps:
+        - uses: checkout
+        - name: build
+          run: mvn clean package -DskipTests -B
+        - uses: save-artifact
+          options:
+            name: thunderduck-server
+            source: connect-server/target/
+
+    # ---------------------------------------------------------------------------
+    # Build (strict mode, with DuckDB extension)
+    # ---------------------------------------------------------------------------
+    build-strict:
+      resources:
+        cpu: 4
+        memory: 8Gi
+      secrets:
+        - name: default-github-ssh-key
+          mountPath: /var/run/secrets/ssh
+      steps:
+        - uses: checkout
+        - name: init-submodule
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            GIT_SSH_COMMAND="ssh -i /var/run/secrets/ssh/ssh-privatekey -o StrictHostKeyChecking=no" \
+              git submodule update --init --checkout --recursive thunderduck-duckdb-extension
+        - name: build
+          env:
+            CMAKE_BUILD_PARALLEL_LEVEL: "2"
+          run: |
+            #!/usr/bin/env bash
+            set -euo pipefail
+            apt-get update -qq
+            apt-get install -y cmake ninja-build g++ build-essential
+            mvn clean package -DskipTests -B -Pbuild-extension
+        - uses: save-artifact
+          options:
+            name: thunderduck-server-strict
+            source: connect-server/target/
+
+    # ---------------------------------------------------------------------------
+    # Docker: relaxed image  (tags: relaxed, latest, <sha>)
+    # ---------------------------------------------------------------------------
+    build-docker-relaxed:
+      requires: [build-relaxed]
+      serviceAccount: ecr-write
+      resources:
+        cpu: 4
+        memory: 8Gi
+      steps:
+        - uses: checkout
+        - uses: fetch-artifact
+          options:
+            name: thunderduck-server
+            destination: connect-server/target/
+        - uses: buildkit
+          options:
+            localContext: .
+            platform: [linux/amd64, linux/arm64]
+            filename: Dockerfile
+            destination:
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/thunderduck:latest
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/thunderduck:$(workflow.head-commit)
+
+    # ---------------------------------------------------------------------------
+    # Docker: strict image  (tags: strict, <sha>-strict)
+    # ---------------------------------------------------------------------------
+    build-docker-strict:
+      requires: [build-strict]
+      serviceAccount: ecr-write
+      resources:
+        cpu: 4
+        memory: 8Gi
+      steps:
+        - uses: checkout
+        - uses: fetch-artifact
+          options:
+            name: thunderduck-server-strict
+            destination: connect-server/target/
+        - uses: buildkit
+          options:
+            localContext: .
+            platform: [linux/amd64, linux/arm64]
+            filename: Dockerfile
+            destination:
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/thunderduck:strict-latest
+              - 193814090748.dkr.ecr.us-east-1.amazonaws.com/di-art/thunderduck:strict-$(workflow.head-commit)
