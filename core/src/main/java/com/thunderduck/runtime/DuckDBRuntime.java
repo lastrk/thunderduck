@@ -111,6 +111,7 @@ public class DuckDBRuntime implements AutoCloseable {
         }
 
         loadCommunityExtensions();
+        configureS3CredentialChain();
 
         logger.info("DuckDB runtime initialized with streaming results enabled");
     }
@@ -338,6 +339,44 @@ public class DuckDBRuntime implements AutoCloseable {
             } catch (SQLException e) {
                 logger.warn("Community extension '{}' could not be loaded: {}", name, e.getMessage());
             }
+        }
+    }
+
+    /**
+     * Configures DuckDB S3 access using the credential_chain provider.
+     *
+     * <p>When {@code THUNDERDUCK_S3_CREDENTIAL_CHAIN} is set to {@code "true"},
+     * this method installs and loads the {@code httpfs} and {@code aws} extensions,
+     * then creates an S3 secret with the {@code credential_chain} provider. The
+     * credential chain resolves credentials from environment variables, config files,
+     * and instance metadata — including IRSA (IAM Roles for Service Accounts) on EKS
+     * via the {@code AWS_ROLE_ARN} and {@code AWS_WEB_IDENTITY_TOKEN_FILE} env vars.
+     *
+     * <p>Failures are non-fatal; the server starts without S3 access if extensions
+     * are unavailable.
+     */
+    private void configureS3CredentialChain() {
+        String enabled = System.getenv("THUNDERDUCK_S3_CREDENTIAL_CHAIN");
+        if (!"true".equalsIgnoreCase(enabled)) {
+            return;
+        }
+
+        String[] setup = {
+            "INSTALL httpfs",
+            "LOAD httpfs",
+            "INSTALL aws",
+            "LOAD aws",
+            "CREATE SECRET (TYPE S3, PROVIDER credential_chain)"
+        };
+
+        try (Statement stmt = connection.createStatement()) {
+            for (String sql : setup) {
+                stmt.execute(sql);
+                logger.debug("S3 credential chain: {}", sql);
+            }
+            logger.info("S3 credential_chain configured — AWS credentials resolved automatically");
+        } catch (SQLException e) {
+            logger.warn("S3 credential_chain setup failed: {}. S3 reads may not work.", e.getMessage());
         }
     }
 
