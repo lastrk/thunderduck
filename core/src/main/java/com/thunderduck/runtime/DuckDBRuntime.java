@@ -111,7 +111,7 @@ public class DuckDBRuntime implements AutoCloseable {
         }
 
         loadCommunityExtensions();
-        configureS3CredentialChain();
+        configureS3CredentialChain(System.getenv("THUNDERDUCK_S3_CREDENTIAL_CHAIN"));
 
         logger.info("DuckDB runtime initialized with streaming results enabled");
     }
@@ -355,8 +355,10 @@ public class DuckDBRuntime implements AutoCloseable {
      * <p>Failures are non-fatal; the server starts without S3 access if extensions
      * are unavailable.
      */
-    private void configureS3CredentialChain() {
-        String enabled = System.getenv("THUNDERDUCK_S3_CREDENTIAL_CHAIN");
+    /**
+     * Package-private for testability — called from constructor with env var value.
+     */
+    void configureS3CredentialChain(String enabled) {
         if (!"true".equalsIgnoreCase(enabled)) {
             return;
         }
