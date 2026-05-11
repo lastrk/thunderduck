@@ -207,6 +207,29 @@ public class SQLInjectionTest {
             assertThatThrownBy(() -> SQLQuoting.quoteFilePath(null))
                 .isInstanceOf(NullPointerException.class);
         }
+
+        @Test
+        @DisplayName("Parquet glob pattern is allowed")
+        void testParquetGlobPatternAllowed() {
+            String quoted = SQLQuoting.quoteFilePath("s3://bucket/dir/**/*.parquet");
+            assertThat(quoted).isEqualTo("'s3://bucket/dir/**/*.parquet'");
+        }
+
+        @Test
+        @DisplayName("Wildcard parquet glob is allowed")
+        void testWildcardParquetGlobAllowed() {
+            String quoted = SQLQuoting.quoteFilePath("/data/table/*.parquet");
+            assertThat(quoted).isEqualTo("'/data/table/*.parquet'");
+        }
+
+        @Test
+        @DisplayName("SQL comment injection disguised as glob is rejected")
+        void testCommentInjectionDisguisedAsGlobRejected() {
+            // /* without matching glob context should still be rejected
+            assertThatThrownBy(() -> SQLQuoting.quoteFilePath("/tmp/file /* injection */"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("SQL injection");
+        }
     }
 
     @Nested
