@@ -316,6 +316,46 @@ public class FunctionRegistry {
         DIRECT_MAPPINGS.put("sha1", "sha1");
         DIRECT_MAPPINGS.put("sha2", "sha256"); // Spark sha2(str, 256) → DuckDB sha256(str)
 
+        // Hashing — Spark hash(c1, ..., cN) / xxhash64(c1, ..., cN) are variadic
+        // and serialize each column per-type before hashing the combined buffer.
+        // The hashfuncs community extension (loaded in DuckDBRuntime) provides
+        // xxh64(input[, seed]) and murmurhash3_32(input[, seed]), each taking a
+        // single value. To translate, we CAST each Spark argument to VARCHAR and
+        // concat them with a delimiter, then hash. The algorithm matches Spark's
+        // (xxHash64 / MurmurHash3-32) and the return type matches (LONG / INT),
+        // but the input bytes differ from Spark's per-type serialization, so
+        // OUTPUT VALUES ARE NOT BIT-EQUIVALENT to Spark's. Use only for
+        // deterministic spreading / partitioning within thunderduck; DO NOT
+        // compare these hashes to values precomputed by Spark.
+        CUSTOM_TRANSLATORS.put("xxhash64", args -> {
+            if (args.length == 0) {
+                throw new IllegalArgumentException("xxhash64 requires at least one argument");
+            }
+            if (args.length == 1) {
+                return "xxh64(CAST(" + args[0] + " AS VARCHAR))";
+            }
+            StringBuilder sb = new StringBuilder("xxh64(concat_ws('|'");
+            for (String a : args) {
+                sb.append(", CAST(").append(a).append(" AS VARCHAR)");
+            }
+            sb.append("))");
+            return sb.toString();
+        });
+        CUSTOM_TRANSLATORS.put("hash", args -> {
+            if (args.length == 0) {
+                throw new IllegalArgumentException("hash requires at least one argument");
+            }
+            if (args.length == 1) {
+                return "murmurhash3_32(CAST(" + args[0] + " AS VARCHAR))";
+            }
+            StringBuilder sb = new StringBuilder("murmurhash3_32(concat_ws('|'");
+            for (String a : args) {
+                sb.append(", CAST(").append(a).append(" AS VARCHAR)");
+            }
+            sb.append("))");
+            return sb.toString();
+        });
+
         // Custom translator for locate - Spark and DuckDB have different argument orders
         // Spark: locate(substr, str) - substring first, string second
         // DuckDB instr: instr(str, substr) - string first, substring second
