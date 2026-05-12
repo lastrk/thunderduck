@@ -243,6 +243,15 @@ public class RelationConverter {
 
             // Add support for other formats as needed
             throw new PlanConversionException("Unsupported data source format: " + format);
+        } else if (read.hasNamedTable()) {
+            Read.NamedTable namedTable = read.getNamedTable();
+            String tableName = namedTable.getUnparsedIdentifier();
+            logger.debug("Creating TableScan for table: {}", tableName);
+            // Infer schema from named table if schemaInferrer is available
+            StructType schema = inferTableSchema(tableName);
+            return new TableScan(tableName, TableScan.TableFormat.TABLE, schema);
+        } else {
+            throw new PlanConversionException("Read relation must have either data_source or named_table");
         }
     }
 
@@ -266,16 +275,6 @@ public class RelationConverter {
         }
         String separator = path.endsWith("/") ? "" : "/";
         return path + separator + "**/*.parquet";
-        } else if (read.hasNamedTable()) {
-            Read.NamedTable namedTable = read.getNamedTable();
-            String tableName = namedTable.getUnparsedIdentifier();
-            logger.debug("Creating TableScan for table: {}", tableName);
-            // Infer schema from named table if schemaInferrer is available
-            StructType schema = inferTableSchema(tableName);
-            return new TableScan(tableName, TableScan.TableFormat.TABLE, schema);
-        } else {
-            throw new PlanConversionException("Read relation must have either data_source or named_table");
-        }
     }
 
     /**
