@@ -8,8 +8,9 @@ import org.junit.jupiter.api.*;
 import static org.assertj.core.api.Assertions.*;
 
 /**
- * Unit tests for TableScan — verifies SQL generation for parquet reads,
- * including directory path expansion for S3.
+ * Unit tests for TableScan — verifies SQL generation for parquet reads.
+ * Directory path resolution is tested in RelationConverterTest since it
+ * happens at conversion time (before TableScan construction).
  *
  * @see TableScan
  */
@@ -26,34 +27,16 @@ public class TableScanTest extends TestBase {
     }
 
     @Nested
-    @DisplayName("Parquet directory expansion")
-    class DirectoryExpansionTests {
+    @DisplayName("Parquet SQL generation")
+    class ParquetTests {
 
         @Test
-        @DisplayName("S3 directory path gets glob appended")
-        void testS3DirectoryPath() {
-            var scan = new TableScan("s3://bucket/tpch/sf1/customer",
+        @DisplayName("Pre-resolved glob path is passed through to read_parquet")
+        void testGlobPathPassedThrough() {
+            var scan = new TableScan("s3://bucket/tpch/sf1/customer/**/*.parquet",
                 TableScan.TableFormat.PARQUET, null);
             String sql = scan.toSQL(generator);
             assertThat(sql).contains("read_parquet('s3://bucket/tpch/sf1/customer/**/*.parquet')");
-        }
-
-        @Test
-        @DisplayName("S3 directory path with trailing slash gets glob appended")
-        void testS3DirectoryPathTrailingSlash() {
-            var scan = new TableScan("s3://bucket/tpch/sf1/customer/",
-                TableScan.TableFormat.PARQUET, null);
-            String sql = scan.toSQL(generator);
-            assertThat(sql).contains("read_parquet('s3://bucket/tpch/sf1/customer/**/*.parquet')");
-        }
-
-        @Test
-        @DisplayName("Local directory path gets glob appended")
-        void testLocalDirectoryPath() {
-            var scan = new TableScan("/data/tpch/customer",
-                TableScan.TableFormat.PARQUET, null);
-            String sql = scan.toSQL(generator);
-            assertThat(sql).contains("read_parquet('/data/tpch/customer/**/*.parquet')");
         }
 
         @Test
@@ -63,7 +46,6 @@ public class TableScanTest extends TestBase {
                 TableScan.TableFormat.PARQUET, null);
             String sql = scan.toSQL(generator);
             assertThat(sql).contains("read_parquet('s3://bucket/data/file.parquet')");
-            assertThat(sql).doesNotContain("**");
         }
 
         @Test
@@ -73,22 +55,20 @@ public class TableScanTest extends TestBase {
                 TableScan.TableFormat.PARQUET, null);
             String sql = scan.toSQL(generator);
             assertThat(sql).contains("read_parquet('/data/part-00000.gz.parquet')");
-            assertThat(sql).doesNotContain("**");
         }
     }
 
     @Nested
-    @DisplayName("Non-parquet formats unchanged")
+    @DisplayName("Non-parquet formats")
     class OtherFormatsTests {
 
         @Test
-        @DisplayName("Delta format uses delta_scan without glob")
+        @DisplayName("Delta format uses delta_scan")
         void testDeltaFormat() {
             var scan = new TableScan("s3://bucket/delta-table",
                 TableScan.TableFormat.DELTA, null);
             String sql = scan.toSQL(generator);
             assertThat(sql).contains("delta_scan('s3://bucket/delta-table')");
-            assertThat(sql).doesNotContain("**");
         }
 
         @Test
@@ -98,7 +78,6 @@ public class TableScanTest extends TestBase {
                 TableScan.TableFormat.TABLE, null);
             String sql = scan.toSQL(generator);
             assertThat(sql).contains("FROM \"my_table\"");
-            assertThat(sql).doesNotContain("read_parquet");
         }
     }
 }
