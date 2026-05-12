@@ -149,7 +149,27 @@ public final class Join extends LogicalPlan {
             sql.append("SELECT * FROM ");
         }
 
-        sql.append(generateJoinSideWithAlias(left, generator, leftAlias));
+        // Flatten left-side join chains so inner aliases stay in scope.
+        // Without flattening, a chain like:
+        //   supplier.join(n1).join(lineitem).join(orders)
+        // produces nested subqueries that hide the "n1" alias:
+        //   (SELECT * FROM (SELECT * FROM supplier JOIN "n1" ON ...) AS sub2 JOIN lineitem ON ...) AS sub3
+        // With flattening, we emit a flat chain where all aliases are visible:
+        //   supplier JOIN "n1" ON ... JOIN lineitem ON ... JOIN orders ON ...
+        if (left instanceof Join leftJoin && usingColumns.isEmpty()
+                && leftJoin.usingColumns().isEmpty()) {
+            // Emit the left join's FROM clause inline (strip its "SELECT * FROM " prefix)
+            String leftSql = leftJoin.toSQL(generator);
+            String fromPrefix = "SELECT * FROM ";
+            if (leftSql.startsWith(fromPrefix)) {
+                sql.append(leftSql.substring(fromPrefix.length()));
+            } else {
+                // USING join or unexpected format — fall back to subquery wrapping
+                sql.append(generateJoinSideWithAlias(left, generator, leftAlias));
+            }
+        } else {
+            sql.append(generateJoinSideWithAlias(left, generator, leftAlias));
+        }
 
         // Generate JOIN keyword with type
         sql.append(" ");
