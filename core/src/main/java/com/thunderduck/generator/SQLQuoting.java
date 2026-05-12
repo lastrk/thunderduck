@@ -91,10 +91,16 @@ public class SQLQuoting {
             throw new IllegalArgumentException("File path cannot be empty");
         }
 
-        // Detect SQL injection attempts
-        if (path.contains(";") || path.contains("--") ||
-            path.contains("/*") || path.contains("*/") ||
-            path.contains("' OR '")) {
+        // Detect SQL injection attempts.
+        // Note: /* and */ are SQL comment delimiters, but /**/ is a valid glob
+        // pattern used by DuckDB for recursive directory reads (e.g., s3://bucket/dir/**/*.parquet).
+        // We strip recognized glob sequences before checking for comment injection.
+        String pathForInjectionCheck = path
+            .replace("/**/", "")   // recursive glob
+            .replace("/*.parquet", "");  // wildcard glob
+        if (pathForInjectionCheck.contains(";") || pathForInjectionCheck.contains("--") ||
+            pathForInjectionCheck.contains("/*") || pathForInjectionCheck.contains("*/") ||
+            pathForInjectionCheck.contains("' OR '")) {
             throw new IllegalArgumentException(
                 "Invalid characters in file path (possible SQL injection): " + path);
         }
