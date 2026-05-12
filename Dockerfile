@@ -12,7 +12,7 @@ FROM --platform=$BUILDPLATFORM ubuntu:22.04 AS extensions-installer
 ARG DUCKDB_VERSION=1.5.0
 ARG TARGETARCH
 # Space-separated list of extensions to pre-download at image build time
-ARG DUCKDB_EXTENSIONS="iceberg delta unity_catalog"
+ARG DUCKDB_EXTENSIONS="iceberg delta unity_catalog hashfuncs"
 
 RUN apt-get update -qq && apt-get install -y --no-install-recommends \
     curl ca-certificates \
