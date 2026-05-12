@@ -127,10 +127,17 @@ public final class Project extends LogicalPlan {
             }
         }
 
-        // Add FROM clause from child
+        // Add FROM clause from child.
+        // Preserve the user's alias if the child is an AliasedRelation (e.g., df.alias("n1")),
+        // otherwise use a generic subquery alias.
         sql.append(" FROM (");
         sql.append(generator.generate(child()));
-        sql.append(") AS subquery");
+        sql.append(") AS ");
+        if (child() instanceof AliasedRelation aliased) {
+            sql.append(com.thunderduck.generator.SQLQuoting.quoteIdentifier(aliased.alias()));
+        } else {
+            sql.append("subquery");
+        }
 
         return sql.toString();
     }

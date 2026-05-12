@@ -20,10 +20,11 @@
         <!-- Upgraded to 1.5.5.0 (Mars 2026) to match extension DuckDB version -->
         <duckdb.version>1.5.0.0</duckdb.version>
 
-        <!-- Extension binary release (downloaded from GitHub Releases) -->
-        <extension.repo>nubank/thunderduck-duckdb-extension</extension.repo>
+        <!-- Extension binary release (downloaded anonymously from public GitHub Releases) -->
+        <extension.repo>lastrk/thunderduck-duckdb-extension</extension.repo>
         <extension.tag>duckdb1.5.0-ext3</extension.tag>
         <extension.name>thdck_spark_funcs</extension.name>
+        <extension.base.url>https://github.com/${extension.repo}/releases/download/${extension.tag}</extension.base.url>
         <arrow.version>18.3.0</arrow.version>
         <spark.version>4.1.1</spark.version>
         <!-- Updated to match Spark 4.1.1 for binary compatibility -->
@@ -314,91 +315,51 @@
                                 </goals>
                                 <configuration>
                                     <target>
-                                        <echo message="Downloading extension binaries from ${extension.repo} tag ${extension.tag}"/>
+                                        <echo message="Downloading extension binaries from ${extension.base.url}"/>
 
-                                        <!-- Download all 4 platform binaries for universal JAR.
-                                             Uses gh CLI for authenticated access to GitHub Releases.
-                                             Each platform binary is renamed from the release asset name
-                                             (thdck_spark_funcs-PLATFORM.duckdb_extension) to the runtime
-                                             name (thdck_spark_funcs.duckdb_extension) in its platform dir. -->
+                                        <!-- Download all 4 platform binaries for a universal JAR.
+                                             Uses Ant's built-in <get> task — pure Java, no external CLI,
+                                             no auth required against the public release. Each binary lands
+                                             directly under its runtime name (thdck_spark_funcs.duckdb_extension)
+                                             in the per-platform resource directory. -->
 
                                         <!-- linux_amd64 -->
                                         <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64"/>
-                                        <exec executable="gh" failonerror="true">
-                                            <arg value="release"/>
-                                            <arg value="download"/>
-                                            <arg value="${extension.tag}"/>
-                                            <arg value="--repo"/>
-                                            <arg value="${extension.repo}"/>
-                                            <arg value="--pattern"/>
-                                            <arg value="${extension.name}-linux_amd64.duckdb_extension"/>
-                                            <arg value="--dir"/>
-                                            <arg value="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64"/>
-                                            <arg value="--skip-existing"/>
-                                        </exec>
-                                        <move file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/${extension.name}-linux_amd64.duckdb_extension"
-                                              tofile="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/${extension.name}.duckdb_extension"
-                                              failonerror="false"/>
+                                        <get src="${extension.base.url}/${extension.name}-linux_amd64.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/${extension.name}.duckdb_extension"
+                                             skipexisting="true"
+                                             verbose="true"
+                                             retries="3"/>
 
                                         <!-- linux_arm64 -->
                                         <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64"/>
-                                        <exec executable="gh" failonerror="true">
-                                            <arg value="release"/>
-                                            <arg value="download"/>
-                                            <arg value="${extension.tag}"/>
-                                            <arg value="--repo"/>
-                                            <arg value="${extension.repo}"/>
-                                            <arg value="--pattern"/>
-                                            <arg value="${extension.name}-linux_arm64.duckdb_extension"/>
-                                            <arg value="--dir"/>
-                                            <arg value="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64"/>
-                                            <arg value="--skip-existing"/>
-                                        </exec>
-                                        <move file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64/${extension.name}-linux_arm64.duckdb_extension"
-                                              tofile="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64/${extension.name}.duckdb_extension"
-                                              failonerror="false"/>
+                                        <get src="${extension.base.url}/${extension.name}-linux_arm64.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64/${extension.name}.duckdb_extension"
+                                             skipexisting="true"
+                                             verbose="true"
+                                             retries="3"/>
 
                                         <!-- osx_amd64 -->
                                         <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64"/>
-                                        <exec executable="gh" failonerror="true">
-                                            <arg value="release"/>
-                                            <arg value="download"/>
-                                            <arg value="${extension.tag}"/>
-                                            <arg value="--repo"/>
-                                            <arg value="${extension.repo}"/>
-                                            <arg value="--pattern"/>
-                                            <arg value="${extension.name}-osx_amd64.duckdb_extension"/>
-                                            <arg value="--dir"/>
-                                            <arg value="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64"/>
-                                            <arg value="--skip-existing"/>
-                                        </exec>
-                                        <move file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64/${extension.name}-osx_amd64.duckdb_extension"
-                                              tofile="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64/${extension.name}.duckdb_extension"
-                                              failonerror="false"/>
+                                        <get src="${extension.base.url}/${extension.name}-osx_amd64.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64/${extension.name}.duckdb_extension"
+                                             skipexisting="true"
+                                             verbose="true"
+                                             retries="3"/>
 
                                         <!-- osx_arm64 -->
                                         <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64"/>
-                                        <exec executable="gh" failonerror="true">
-                                            <arg value="release"/>
-                                            <arg value="download"/>
-                                            <arg value="${extension.tag}"/>
-                                            <arg value="--repo"/>
-                                            <arg value="${extension.repo}"/>
-                                            <arg value="--pattern"/>
-                                            <arg value="${extension.name}-osx_arm64.duckdb_extension"/>
-                                            <arg value="--dir"/>
-                                            <arg value="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64"/>
-                                            <arg value="--skip-existing"/>
-                                        </exec>
-                                        <move file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64/${extension.name}-osx_arm64.duckdb_extension"
-                                              tofile="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64/${extension.name}.duckdb_extension"
-                                              failonerror="false"/>
+                                        <get src="${extension.base.url}/${extension.name}-osx_arm64.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64/${extension.name}.duckdb_extension"
+                                             skipexisting="true"
+                                             verbose="true"
+                                             retries="3"/>
 
                                         <!-- Verify at least one binary was downloaded -->
                                         <available file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/${extension.name}.duckdb_extension"
                                                   property="extension.downloaded"/>
                                         <fail unless="extension.downloaded"
-                                              message="Extension download failed. Check gh CLI auth and release tag ${extension.tag} on ${extension.repo}."/>
+                                              message="Extension download failed. Verify network access and that release tag ${extension.tag} exists at ${extension.base.url}."/>
 
                                         <echo message="Extension binaries downloaded for all platforms into core/src/main/resources/extensions/"/>
                                     </target>

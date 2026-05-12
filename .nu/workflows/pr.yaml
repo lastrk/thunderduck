@@ -15,10 +15,6 @@ spec:
     strategy: keep-last
     key: $(workflow.name)-$(workflow.branch)
 
-  additionalRepos:
-    - owner: nubank
-      name: thunderduck-duckdb-extension
-
   defaults:
     image: 193814090748.dkr.ecr.us-east-1.amazonaws.com/cicd/maven-builder-jdk21:latest
     serviceAccount: maven-read
@@ -69,28 +65,12 @@ spec:
     # ---------------------------------------------------------------------------
     build-strict:
       resources:
-        cpu: 4
-        memory: 8Gi
-      secrets:
-        - name: default-github-ssh-key
-          mountPath: /var/run/secrets/ssh
+        cpu: 2
+        memory: 4Gi
       steps:
         - uses: checkout
-        - name: init-submodule
-          run: |
-            #!/usr/bin/env bash
-            set -euo pipefail
-            GIT_SSH_COMMAND="ssh -i /var/run/secrets/ssh/ssh-privatekey -o StrictHostKeyChecking=no" \
-              git submodule update --init --checkout --recursive thunderduck-duckdb-extension
         - name: build
-          env:
-            CMAKE_BUILD_PARALLEL_LEVEL: "2"
-          run: |
-            #!/usr/bin/env bash
-            set -euo pipefail
-            apt-get update -qq
-            apt-get install -y cmake ninja-build g++ build-essential
-            mvn clean package -DskipTests -B -Pbuild-extension
+          run: mvn clean package -DskipTests -B -Pbuild-extension
         - uses: save-artifact
           options:
             name: thunderduck-server-strict

@@ -609,4 +609,58 @@ public class FunctionRegistryTest extends TestBase {
             assertThat(result).isEqualTo("if(age > 18, 'adult', 'minor')");
         }
     }
+
+    // ==================== Hash Function Tests ====================
+
+    @Nested
+    @DisplayName("Hash Function Mappings")
+    class HashFunctionMappings {
+
+        @Test
+        @DisplayName("TC-FUNC-051: xxhash64 single-arg routes through hashfuncs xxh64 with VARCHAR cast")
+        void testXxhash64SingleArg() {
+            logStep("Translate Spark xxhash64(col) to hashfuncs xxh64");
+
+            String result = FunctionRegistry.translate("xxhash64", "id");
+
+            // hashfuncs xxh64 takes a single value; CAST to VARCHAR for consistent
+            // input across types. Algorithm matches Spark's xxHash64 but input bytes
+            // differ from Spark's per-type serialization (see FunctionRegistry note).
+            assertThat(result).isEqualTo("xxh64(CAST(id AS VARCHAR))");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-052: xxhash64 multi-arg concats with '|' delimiter")
+        void testXxhash64MultiArg() {
+            logStep("Translate Spark xxhash64(c1, c2, c3) to hashfuncs xxh64");
+
+            String result = FunctionRegistry.translate("xxhash64", "id", "1", "name");
+
+            // Multi-arg Spark xxhash64 is variadic; we concat_ws then hash.
+            // Output is deterministic but NOT bit-equivalent to Spark.
+            assertThat(result).isEqualTo(
+                "xxh64(concat_ws('|', CAST(id AS VARCHAR), CAST(1 AS VARCHAR), CAST(name AS VARCHAR)))");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-053: hash single-arg routes through hashfuncs murmurhash3_32 with VARCHAR cast")
+        void testHashSingleArg() {
+            logStep("Translate Spark hash(col) to hashfuncs murmurhash3_32");
+
+            String result = FunctionRegistry.translate("hash", "id");
+
+            assertThat(result).isEqualTo("murmurhash3_32(CAST(id AS VARCHAR))");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-054: hash multi-arg concats with '|' delimiter")
+        void testHashMultiArg() {
+            logStep("Translate Spark hash(c1, c2) to hashfuncs murmurhash3_32");
+
+            String result = FunctionRegistry.translate("hash", "partkey", "slot");
+
+            assertThat(result).isEqualTo(
+                "murmurhash3_32(concat_ws('|', CAST(partkey AS VARCHAR), CAST(slot AS VARCHAR)))");
+        }
+    }
 }
