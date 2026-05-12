@@ -99,13 +99,41 @@ public final class TableScan extends LogicalPlan {
         return switch (format) {
             case TABLE -> "SELECT * FROM %s".formatted(
                 com.thunderduck.generator.SQLQuoting.quoteIdentifier(source));
-            case PARQUET -> "SELECT * FROM read_parquet(%s)".formatted(
-                com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
+            case PARQUET -> {
+                String resolvedPath = resolveParquetPath(source);
+                yield "SELECT * FROM read_parquet(%s)".formatted(
+                    com.thunderduck.generator.SQLQuoting.quoteFilePath(resolvedPath));
+            }
             case DELTA -> "SELECT * FROM delta_scan(%s)".formatted(
                 com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
             case ICEBERG -> "SELECT * FROM iceberg_scan(%s)".formatted(
                 com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
         };
+    }
+
+    /**
+     * Resolves a parquet path for DuckDB's read_parquet().
+     *
+     * <p>Spark treats directory paths as "read all parquet files in this directory",
+     * but DuckDB's read_parquet() requires either an exact file path or a glob pattern.
+     * This method appends a glob pattern to directory-style paths so DuckDB can
+     * discover the parquet files within.
+     *
+     * <p>A path is treated as a directory when it does not end with a parquet file
+     * extension (.parquet or .gz.parquet). Local paths and S3 paths are both handled.
+     *
+     * @param path the original path from Spark
+     * @return the resolved path, with glob appended for directories
+     */
+    private static String resolveParquetPath(String path) {
+        String lower = path.toLowerCase();
+        // Already points to a specific file — use as-is
+        if (lower.endsWith(".parquet") || lower.endsWith(".gz.parquet")) {
+            return path;
+        }
+        // Directory path — append glob so DuckDB discovers parquet files
+        String separator = path.endsWith("/") ? "" : "/";
+        return path + separator + "**/*.parquet";
     }
 
     @Override
