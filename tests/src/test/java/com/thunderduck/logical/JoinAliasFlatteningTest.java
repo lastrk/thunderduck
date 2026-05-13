@@ -1,6 +1,7 @@
 package com.thunderduck.logical;
 
 import com.thunderduck.expression.BinaryExpression;
+import com.thunderduck.expression.BinaryExpression.Operator;
 import com.thunderduck.expression.UnresolvedColumn;
 import com.thunderduck.test.TestBase;
 import com.thunderduck.test.TestCategories;
@@ -32,7 +33,7 @@ public class JoinAliasFlatteningTest extends TestBase {
 
     private BinaryExpression eq(String left, String right) {
         return new BinaryExpression(
-            new UnresolvedColumn(left), "=", new UnresolvedColumn(right));
+            new UnresolvedColumn(left), Operator.EQUAL, new UnresolvedColumn(right));
     }
 
     @Test
