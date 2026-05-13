@@ -11,6 +11,7 @@ import com.thunderduck.logical.RangeRelation;
 import com.thunderduck.generator.SQLQuoting;
 import com.thunderduck.generator.SQLGenerator;
 import com.thunderduck.connect.service.StatisticsOperationHandler;
+import com.thunderduck.connect.util.PathSchemeNormalizer;
 import com.thunderduck.schema.SchemaInferrer;
 import com.thunderduck.types.DataType;
 import com.thunderduck.types.StructType;
@@ -269,6 +270,10 @@ public class RelationConverter {
      */
     // Package-private for testability
     static String resolveParquetPath(String path) {
+        // Spark clients emit Hadoop S3A paths (s3a://...); DuckDB's httpfs
+        // only understands s3://. Normalize before glob expansion so the
+        // resolved path is one DuckDB can route through its S3 handler.
+        path = PathSchemeNormalizer.normalizeS3Scheme(path);
         String lower = path.toLowerCase();
         if (lower.endsWith(".parquet") || lower.endsWith(".gz.parquet")) {
             return path;
