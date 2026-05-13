@@ -214,18 +214,20 @@ class TestTPCHDifferential:
             )
             n1 = nations.alias("n1")
             n2 = nations.alias("n2")
+            supplier = session.table("supplier")
+            customer = session.table("customer")
 
             return (
-                session.table("supplier")
-                .join(n1, session.table("supplier")["s_nationkey"] == F.col("n1.n_nationkey"))
-                .join(session.table("lineitem"), session.table("supplier")["s_suppkey"] == F.col("l_suppkey"))
+                supplier
+                .join(n1, supplier["s_nationkey"] == F.col("n1.n_nationkey"))
+                .join(session.table("lineitem"), supplier["s_suppkey"] == F.col("l_suppkey"))
                 .filter(
                     (F.col("l_shipdate") >= F.lit("1995-01-01")) &
                     (F.col("l_shipdate") <= F.lit("1996-12-31"))
                 )
                 .join(session.table("orders"), F.col("l_orderkey") == F.col("o_orderkey"))
-                .join(session.table("customer"), F.col("o_custkey") == F.col("c_custkey"))
-                .join(n2, session.table("customer")["c_nationkey"] == F.col("n2.n_nationkey"))
+                .join(customer, F.col("o_custkey") == F.col("c_custkey"))
+                .join(n2, customer["c_nationkey"] == F.col("n2.n_nationkey"))
                 .filter(
                     ((F.col("n1.n_name") == "FRANCE") & (F.col("n2.n_name") == "GERMANY")) |
                     ((F.col("n1.n_name") == "GERMANY") & (F.col("n2.n_name") == "FRANCE"))
@@ -259,21 +261,23 @@ class TestTPCHDifferential:
             n1 = session.table("nation").alias("n1")
             n2 = session.table("nation").alias("n2")
             america = session.table("region").filter(F.col("r_name") == "AMERICA")
+            supplier = session.table("supplier")
+            customer = session.table("customer")
 
             return (
                 session.table("part")
                 .filter(F.col("p_type") == "ECONOMY ANODIZED STEEL")
                 .join(session.table("lineitem"), F.col("p_partkey") == F.col("l_partkey"))
-                .join(session.table("supplier"), F.col("l_suppkey") == F.col("s_suppkey"))
+                .join(supplier, F.col("l_suppkey") == F.col("s_suppkey"))
                 .join(session.table("orders"), F.col("l_orderkey") == F.col("o_orderkey"))
                 .filter(
                     (F.col("o_orderdate") >= F.lit("1995-01-01")) &
                     (F.col("o_orderdate") <= F.lit("1996-12-31"))
                 )
-                .join(session.table("customer"), F.col("o_custkey") == F.col("c_custkey"))
-                .join(n1, session.table("customer")["c_nationkey"] == F.col("n1.n_nationkey"))
+                .join(customer, F.col("o_custkey") == F.col("c_custkey"))
+                .join(n1, customer["c_nationkey"] == F.col("n1.n_nationkey"))
                 .join(america, F.col("n1.n_regionkey") == america["r_regionkey"])
-                .join(n2, session.table("supplier")["s_nationkey"] == F.col("n2.n_nationkey"))
+                .join(n2, supplier["s_nationkey"] == F.col("n2.n_nationkey"))
                 .select(
                     F.year("o_orderdate").alias("o_year"),
                     (F.col("l_extendedprice") * (1 - F.col("l_discount"))).alias("volume"),
