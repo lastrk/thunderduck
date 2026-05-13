@@ -11,6 +11,7 @@ import com.thunderduck.logical.RangeRelation;
 import com.thunderduck.generator.SQLQuoting;
 import com.thunderduck.generator.SQLGenerator;
 import com.thunderduck.connect.service.StatisticsOperationHandler;
+import com.thunderduck.connect.util.PathSchemeNormalizer;
 import com.thunderduck.schema.SchemaInferrer;
 import com.thunderduck.types.DataType;
 import com.thunderduck.types.StructType;
@@ -233,8 +234,10 @@ public class RelationConverter {
                     throw new PlanConversionException("No path specified for parquet read");
                 }
 
-                logger.debug("Creating TableScan for parquet file: {}", path);
-                // Infer schema from parquet file if schemaInferrer is available
+                // Resolve directory paths to glob patterns before schema inference
+                // so DuckDB can discover parquet files in directories.
+                path = resolveParquetPath(path);
+                logger.debug("Creating TableScan for parquet: {}", path);
                 StructType schema = inferParquetSchema(path);
                 return new TableScan(path, TableScan.TableFormat.PARQUET, schema);
             }
@@ -251,6 +254,32 @@ public class RelationConverter {
         } else {
             throw new PlanConversionException("Read relation must have either data_source or named_table");
         }
+    }
+
+    /**
+     * Resolves a parquet path for DuckDB's read_parquet().
+     *
+     * <p>Spark treats directory paths as "read all parquet files in this directory",
+     * but DuckDB requires either an exact file path or a glob pattern. This method
+     * appends a glob pattern to directory-style paths so DuckDB can discover the
+     * parquet files within. Resolution must happen here (before TableScan construction)
+     * so that schema inference also uses the resolved path.
+     *
+     * @param path the original path from Spark
+     * @return the resolved path, with glob appended for directories
+     */
+    // Package-private for testability
+    static String resolveParquetPath(String path) {
+        // Spark clients emit Hadoop S3A paths (s3a://...); DuckDB's httpfs
+        // only understands s3://. Normalize before glob expansion so the
+        // resolved path is one DuckDB can route through its S3 handler.
+        path = PathSchemeNormalizer.normalizeS3Scheme(path);
+        String lower = path.toLowerCase();
+        if (lower.endsWith(".parquet") || lower.endsWith(".gz.parquet")) {
+            return path;
+        }
+        String separator = path.endsWith("/") ? "" : "/";
+        return path + separator + "**/*.parquet";
     }
 
     /**

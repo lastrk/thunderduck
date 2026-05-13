@@ -316,6 +316,56 @@ public class FunctionRegistry {
         DIRECT_MAPPINGS.put("sha1", "sha1");
         DIRECT_MAPPINGS.put("sha2", "sha256"); // Spark sha2(str, 256) → DuckDB sha256(str)
 
+        // Hashing — Spark hash(c1, ..., cN) / xxhash64(c1, ..., cN) are variadic
+        // and serialize each column per-type before hashing the combined buffer.
+        // The hashfuncs community extension (loaded in DuckDBRuntime) provides
+        // xxh64(input[, seed]) and murmurhash3_32(input[, seed]), each taking a
+        // single value. To translate, we CAST each Spark argument to VARCHAR and
+        // concat them with a delimiter, then hash.
+        //
+        // Type contract: hashfuncs.xxh64 returns UBIGINT and murmurhash3_32
+        // returns UINTEGER (unsigned); Spark's xxhash64 / hash return signed
+        // LONG / INT. We MUST cast the hashfuncs result to BIGINT / INTEGER so
+        // downstream arithmetic that assumes signed semantics works (e.g. the
+        // common `pmod(xxhash64(...), Long.MaxValue) - K` pattern fails with
+        // "Out of Range Error: Overflow in subtraction of UINT64" when the
+        // unsigned value is smaller than the constant K).
+        //
+        // The algorithm matches Spark's (xxHash64 / MurmurHash3-32) and the
+        // return type matches (LONG / INT), but the input bytes differ from
+        // Spark's per-type serialization, so OUTPUT VALUES ARE NOT BIT-
+        // EQUIVALENT to Spark's. Use only for deterministic spreading /
+        // partitioning within thunderduck; DO NOT compare these hashes to
+        // values precomputed by Spark.
+        CUSTOM_TRANSLATORS.put("xxhash64", args -> {
+            if (args.length == 0) {
+                throw new IllegalArgumentException("xxhash64 requires at least one argument");
+            }
+            if (args.length == 1) {
+                return "CAST(xxh64(CAST(" + args[0] + " AS VARCHAR)) AS BIGINT)";
+            }
+            StringBuilder sb = new StringBuilder("CAST(xxh64(concat_ws('|'");
+            for (String a : args) {
+                sb.append(", CAST(").append(a).append(" AS VARCHAR)");
+            }
+            sb.append(")) AS BIGINT)");
+            return sb.toString();
+        });
+        CUSTOM_TRANSLATORS.put("hash", args -> {
+            if (args.length == 0) {
+                throw new IllegalArgumentException("hash requires at least one argument");
+            }
+            if (args.length == 1) {
+                return "CAST(murmurhash3_32(CAST(" + args[0] + " AS VARCHAR)) AS INTEGER)";
+            }
+            StringBuilder sb = new StringBuilder("CAST(murmurhash3_32(concat_ws('|'");
+            for (String a : args) {
+                sb.append(", CAST(").append(a).append(" AS VARCHAR)");
+            }
+            sb.append(")) AS INTEGER)");
+            return sb.toString();
+        });
+
         // Custom translator for locate - Spark and DuckDB have different argument orders
         // Spark: locate(substr, str) - substring first, string second
         // DuckDB instr: instr(str, substr) - string first, substring second

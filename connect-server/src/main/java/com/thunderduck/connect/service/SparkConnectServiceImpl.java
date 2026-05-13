@@ -4,6 +4,7 @@ import com.thunderduck.connect.converter.PlanConverter;
 import com.thunderduck.connect.converter.ExpressionConverter;
 import com.thunderduck.connect.session.Session;
 import com.thunderduck.connect.session.SessionManager;
+import com.thunderduck.connect.util.PathSchemeNormalizer;
 import com.thunderduck.connect.sql.SQLParameterSubstitution;
 import com.thunderduck.generator.SQLGenerator;
 import com.thunderduck.logical.LogicalPlan;
@@ -892,7 +893,12 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
     /**
      * Get or set configuration values.
      *
-     * Handles GetWithDefault and Get operations for PySpark client compatibility.
+     * Handles GetWithDefault, Get, and GetOption operations for Spark Connect client
+     * compatibility. The client (e.g. spark-connect-client-jvm 4.1.x) expects exactly
+     * one pair per requested key: a KeyValue with the key set, and the value field set
+     * only when the config is configured. Returning 0 pairs for an unknown key causes
+     * the client's RuntimeConfig.executeConfigRequestSinglePair to fail its
+     * require(pairs.size == 1) precondition with IllegalArgumentException.
      *
      * @param request ConfigRequest
      * @param responseObserver Response observer
@@ -943,19 +949,39 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                             }
                             logger.debug("Returning all configs: {} pairs", allConfig.size());
                         } else {
-                            // Return requested keys only
+                            // Emit one KeyValue per requested key. Leave `value` unset
+                            // when the config has no value so the client's hasValue()
+                            // check returns false (treated as "not configured"). Dropping
+                            // unknown keys would trip the client's require(pairs.size == 1).
                             for (String key : get.getKeysList()) {
                                 String value = session.getConfig(key);
+                                KeyValue.Builder kv = KeyValue.newBuilder().setKey(key);
                                 if (value != null) {
-                                    responseBuilder.addPairs(KeyValue.newBuilder()
-                                        .setKey(key)
-                                        .setValue(value)
-                                        .build());
+                                    kv.setValue(value);
                                 }
+                                responseBuilder.addPairs(kv.build());
                             }
                             logger.debug("Returning {} configs out of {} requested keys",
                                 responseBuilder.getPairsCount(), get.getKeysList());
                         }
+                        break;
+
+                    case GET_OPTION:
+                        // Same semantics as GET for specific keys: one pair per requested
+                        // key, value field unset when not configured. Spark Connect client's
+                        // RuntimeConfig.getOption(key) uses this op for `conf.get(key)`
+                        // single-arg lookups, and crashes on response.getPairsCount != 1.
+                        ConfigRequest.GetOption getOption = op.getGetOption();
+                        for (String key : getOption.getKeysList()) {
+                            String value = session.getConfig(key);
+                            KeyValue.Builder kv = KeyValue.newBuilder().setKey(key);
+                            if (value != null) {
+                                kv.setValue(value);
+                            }
+                            responseBuilder.addPairs(kv.build());
+                        }
+                        logger.debug("Returning {} configs out of {} requested keys (getOption)",
+                            responseBuilder.getPairsCount(), getOption.getKeysList());
                         break;
 
                     default:
@@ -2014,7 +2040,9 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
             // 2. Get output path (only path writes supported for now)
             String outputPath;
             if (writeOp.hasPath()) {
-                outputPath = writeOp.getPath();
+                // Spark clients emit Hadoop S3A paths (s3a://...); DuckDB's httpfs
+                // only understands s3://. See PathSchemeNormalizer for rationale.
+                outputPath = PathSchemeNormalizer.normalizeS3Scheme(writeOp.getPath());
             } else if (writeOp.hasTable()) {
                 responseObserver.onError(Status.UNIMPLEMENTED
                     .withDescription("WriteOperation to table is not yet supported. Use df.write.parquet('/path') instead.")

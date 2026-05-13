@@ -609,4 +609,60 @@ public class FunctionRegistryTest extends TestBase {
             assertThat(result).isEqualTo("if(age > 18, 'adult', 'minor')");
         }
     }
+
+    // ==================== Hash Function Tests ====================
+
+    @Nested
+    @DisplayName("Hash Function Mappings")
+    class HashFunctionMappings {
+
+        @Test
+        @DisplayName("TC-FUNC-051: xxhash64 single-arg routes through hashfuncs xxh64 with BIGINT cast")
+        void testXxhash64SingleArg() {
+            logStep("Translate Spark xxhash64(col) to hashfuncs xxh64 wrapped in CAST AS BIGINT");
+
+            String result = FunctionRegistry.translate("xxhash64", "id");
+
+            // hashfuncs xxh64 returns UBIGINT (unsigned); Spark's xxhash64 returns
+            // signed LONG. We cast to BIGINT so downstream signed arithmetic (e.g.
+            // `pmod(xxhash64(...), Long.MaxValue) - K`) works without UINT64 underflow.
+            assertThat(result).isEqualTo("CAST(xxh64(CAST(id AS VARCHAR)) AS BIGINT)");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-052: xxhash64 multi-arg concats with '|' delimiter, wrapped in BIGINT cast")
+        void testXxhash64MultiArg() {
+            logStep("Translate Spark xxhash64(c1, c2, c3) to hashfuncs xxh64");
+
+            String result = FunctionRegistry.translate("xxhash64", "id", "1", "name");
+
+            // Multi-arg Spark xxhash64 is variadic; we concat_ws then hash and
+            // cast to BIGINT (matching Spark's signed LONG return type).
+            assertThat(result).isEqualTo(
+                "CAST(xxh64(concat_ws('|', CAST(id AS VARCHAR), CAST(1 AS VARCHAR), CAST(name AS VARCHAR))) AS BIGINT)");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-053: hash single-arg routes through hashfuncs murmurhash3_32 with INTEGER cast")
+        void testHashSingleArg() {
+            logStep("Translate Spark hash(col) to hashfuncs murmurhash3_32 wrapped in CAST AS INTEGER");
+
+            String result = FunctionRegistry.translate("hash", "id");
+
+            // hashfuncs murmurhash3_32 returns UINTEGER (unsigned); Spark's hash
+            // returns signed INT. Cast to INTEGER for signed arithmetic compatibility.
+            assertThat(result).isEqualTo("CAST(murmurhash3_32(CAST(id AS VARCHAR)) AS INTEGER)");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-054: hash multi-arg concats with '|' delimiter, wrapped in INTEGER cast")
+        void testHashMultiArg() {
+            logStep("Translate Spark hash(c1, c2) to hashfuncs murmurhash3_32");
+
+            String result = FunctionRegistry.translate("hash", "partkey", "slot");
+
+            assertThat(result).isEqualTo(
+                "CAST(murmurhash3_32(concat_ws('|', CAST(partkey AS VARCHAR), CAST(slot AS VARCHAR))) AS INTEGER)");
+        }
+    }
 }
