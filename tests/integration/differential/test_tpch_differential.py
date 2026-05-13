@@ -209,37 +209,37 @@ class TestTPCHDifferential:
         """Q7: Volume Shipping (DataFrame API) - exact parity check.
         Multi-join with nation-pair filter (FRANCE/GERMANY), year extraction."""
         def build_q07(session):
-            n1 = session.table("nation").alias("n1")
-            n2 = session.table("nation").alias("n2")
+            nations = session.table("nation").filter(
+                F.col("n_name").isin("FRANCE", "GERMANY")
+            )
+            n1 = nations.alias("n1")
+            n2 = nations.alias("n2")
 
-            shipping = session.table("supplier") \
-                .join(session.table("lineitem"), F.col("s_suppkey") == F.col("l_suppkey")) \
-                .join(session.table("orders"), F.col("l_orderkey") == F.col("o_orderkey")) \
-                .join(session.table("customer"), F.col("o_custkey") == F.col("c_custkey")) \
-                .join(n1, F.col("s_nationkey") == F.col("n1.n_nationkey")) \
-                .join(n2, F.col("c_nationkey") == F.col("n2.n_nationkey")) \
-                .filter(
-                    (
-                        (F.col("n1.n_name") == "FRANCE") & (F.col("n2.n_name") == "GERMANY")
-                    ) | (
-                        (F.col("n1.n_name") == "GERMANY") & (F.col("n2.n_name") == "FRANCE")
-                    )
-                ) \
+            return (
+                session.table("supplier")
+                .join(n1, session.table("supplier")["s_nationkey"] == F.col("n1.n_nationkey"))
+                .join(session.table("lineitem"), session.table("supplier")["s_suppkey"] == F.col("l_suppkey"))
                 .filter(
                     (F.col("l_shipdate") >= F.lit("1995-01-01")) &
                     (F.col("l_shipdate") <= F.lit("1996-12-31"))
-                ) \
+                )
+                .join(session.table("orders"), F.col("l_orderkey") == F.col("o_orderkey"))
+                .join(session.table("customer"), F.col("o_custkey") == F.col("c_custkey"))
+                .join(n2, session.table("customer")["c_nationkey"] == F.col("n2.n_nationkey"))
+                .filter(
+                    ((F.col("n1.n_name") == "FRANCE") & (F.col("n2.n_name") == "GERMANY")) |
+                    ((F.col("n1.n_name") == "GERMANY") & (F.col("n2.n_name") == "FRANCE"))
+                )
                 .select(
                     F.col("n1.n_name").alias("supp_nation"),
                     F.col("n2.n_name").alias("cust_nation"),
                     F.year("l_shipdate").alias("l_year"),
                     (F.col("l_extendedprice") * (1 - F.col("l_discount"))).alias("volume")
                 )
-
-            return shipping \
-                .groupBy("supp_nation", "cust_nation", "l_year") \
-                .agg(F.sum("volume").alias("revenue")) \
+                .groupBy("supp_nation", "cust_nation", "l_year")
+                .agg(F.sum("volume").alias("revenue"))
                 .orderBy("supp_nation", "cust_nation", "l_year")
+            )
 
         assert_dataframes_equal(
             build_q07(spark_reference), build_q07(spark_thunderduck),
@@ -258,34 +258,34 @@ class TestTPCHDifferential:
         def build_q08(session):
             n1 = session.table("nation").alias("n1")
             n2 = session.table("nation").alias("n2")
+            america = session.table("region").filter(F.col("r_name") == "AMERICA")
 
-            all_nations = session.table("part") \
-                .filter(F.col("p_type") == "ECONOMY ANODIZED STEEL") \
-                .join(session.table("lineitem"), F.col("p_partkey") == F.col("l_partkey")) \
-                .join(session.table("supplier"), F.col("l_suppkey") == F.col("s_suppkey")) \
-                .join(session.table("orders"), F.col("l_orderkey") == F.col("o_orderkey")) \
+            return (
+                session.table("part")
+                .filter(F.col("p_type") == "ECONOMY ANODIZED STEEL")
+                .join(session.table("lineitem"), F.col("p_partkey") == F.col("l_partkey"))
+                .join(session.table("supplier"), F.col("l_suppkey") == F.col("s_suppkey"))
+                .join(session.table("orders"), F.col("l_orderkey") == F.col("o_orderkey"))
                 .filter(
                     (F.col("o_orderdate") >= F.lit("1995-01-01")) &
                     (F.col("o_orderdate") <= F.lit("1996-12-31"))
-                ) \
-                .join(session.table("customer"), F.col("o_custkey") == F.col("c_custkey")) \
-                .join(n1, F.col("c_nationkey") == F.col("n1.n_nationkey")) \
-                .join(session.table("region"), F.col("n1.n_regionkey") == F.col("r_regionkey")) \
-                .filter(F.col("r_name") == "AMERICA") \
-                .join(n2, F.col("s_nationkey") == F.col("n2.n_nationkey")) \
+                )
+                .join(session.table("customer"), F.col("o_custkey") == F.col("c_custkey"))
+                .join(n1, session.table("customer")["c_nationkey"] == F.col("n1.n_nationkey"))
+                .join(america, F.col("n1.n_regionkey") == america["r_regionkey"])
+                .join(n2, session.table("supplier")["s_nationkey"] == F.col("n2.n_nationkey"))
                 .select(
                     F.year("o_orderdate").alias("o_year"),
                     (F.col("l_extendedprice") * (1 - F.col("l_discount"))).alias("volume"),
                     F.col("n2.n_name").alias("nation")
                 )
-
-            return all_nations \
-                .groupBy("o_year") \
+                .groupBy("o_year")
                 .agg(
                     (F.sum(F.when(F.col("nation") == "BRAZIL", F.col("volume")).otherwise(0)) /
                      F.sum("volume")).alias("mkt_share")
-                ) \
+                )
                 .orderBy("o_year")
+            )
 
         assert_dataframes_equal(
             build_q08(spark_reference), build_q08(spark_thunderduck),
