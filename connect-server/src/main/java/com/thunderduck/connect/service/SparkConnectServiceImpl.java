@@ -4,6 +4,7 @@ import com.thunderduck.connect.converter.PlanConverter;
 import com.thunderduck.connect.converter.ExpressionConverter;
 import com.thunderduck.connect.session.Session;
 import com.thunderduck.connect.session.SessionManager;
+import com.thunderduck.connect.util.PathSchemeNormalizer;
 import com.thunderduck.connect.sql.SQLParameterSubstitution;
 import com.thunderduck.generator.SQLGenerator;
 import com.thunderduck.logical.LogicalPlan;
@@ -2039,7 +2040,9 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
             // 2. Get output path (only path writes supported for now)
             String outputPath;
             if (writeOp.hasPath()) {
-                outputPath = writeOp.getPath();
+                // Spark clients emit Hadoop S3A paths (s3a://...); DuckDB's httpfs
+                // only understands s3://. See PathSchemeNormalizer for rationale.
+                outputPath = PathSchemeNormalizer.normalizeS3Scheme(writeOp.getPath());
             } else if (writeOp.hasTable()) {
                 responseObserver.onError(Status.UNIMPLEMENTED
                     .withDescription("WriteOperation to table is not yet supported. Use df.write.parquet('/path') instead.")

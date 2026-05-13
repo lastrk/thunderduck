@@ -50,9 +50,20 @@ public class ResolveParquetPathTest extends TestBase {
     }
 
     @Test
-    @DisplayName("s3a:// directory path gets glob appended")
+    @DisplayName("s3a:// directory path is normalized to s3:// before glob is appended")
     void testS3aDirectoryPath() {
+        // s3a:// is the Hadoop S3A scheme; DuckDB's httpfs only handles s3://.
+        // PathSchemeNormalizer.normalizeS3Scheme runs at the top of
+        // resolveParquetPath so all downstream consumers (glob expansion,
+        // schema inference, read_parquet SQL) see the canonical s3:// form.
         assertThat(RelationConverter.resolveParquetPath("s3a://bucket/dir"))
-            .isEqualTo("s3a://bucket/dir/**/*.parquet");
+            .isEqualTo("s3://bucket/dir/**/*.parquet");
+    }
+
+    @Test
+    @DisplayName("s3a:// explicit parquet file is normalized to s3:// (unchanged path otherwise)")
+    void testS3aExplicitParquetFile() {
+        assertThat(RelationConverter.resolveParquetPath("s3a://bucket/data/file.parquet"))
+            .isEqualTo("s3://bucket/data/file.parquet");
     }
 }
