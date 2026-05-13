@@ -2677,7 +2677,8 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
                 // Flatten left-side join chains so inner aliases stay in scope.
                 // Without this, chained joins like supplier.join(n1).join(lineitem)
                 // wrap inner joins in subqueries that hide the "n1" alias.
-                sql.append(selectClause).append(" FROM ");
+                // visit(leftPlan) emits a full "SELECT * FROM ... JOIN ..." — we
+                // skip our own selectClause + FROM since the inner join provides it.
                 visit(leftPlan);
             } else {
                 String leftSource = getDirectlyAliasableSource(leftPlan);
