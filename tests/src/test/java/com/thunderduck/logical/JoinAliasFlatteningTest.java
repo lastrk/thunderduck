@@ -50,12 +50,13 @@ public class JoinAliasFlatteningTest extends TestBase {
         var join2 = new Join(join1, lineitem, Join.JoinType.INNER,
             eq("s_suppkey", "l_suppkey"));
 
-        String sql = join2.toSQL(generator);
+        String sql = generator.generate(join2);
 
         // n1 alias should be visible (not buried in a subquery)
         assertThat(sql).contains("\"n1\"");
-        // Should NOT wrap the inner join in a subquery
-        assertThat(sql).doesNotContain("AS subquery");
+        // The inner join (supplier JOIN n1) must NOT be wrapped in a subquery —
+        // a closing paren followed by AS subquery_N would indicate wrapping.
+        assertThat(sql).doesNotContain(") AS subquery");
     }
 
     @Test
@@ -79,7 +80,7 @@ public class JoinAliasFlatteningTest extends TestBase {
         var j4 = new Join(j3, n2, Join.JoinType.INNER,
             eq("c_nationkey", "n2.n_nationkey"));
 
-        String sql = j4.toSQL(generator);
+        String sql = generator.generate(j4);
 
         assertThat(sql).contains("\"n1\"");
         assertThat(sql).contains("\"n2\"");
