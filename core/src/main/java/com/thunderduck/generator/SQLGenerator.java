@@ -326,10 +326,13 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
         // Two-pass approach: generate FROM first to build actual alias mapping,
         // then insert SELECT before it. This avoids alias prediction errors
         // when complex join sources increment the alias counter during visit().
+        List<Expression> hoistedConditions = new java.util.ArrayList<>();
+        Join flattenedJoin = flattenJoinFilters(join, hoistedConditions);
+
         Map<Long, String> planIdToAlias = new HashMap<>();
         int insertPos = sql.length();
         sql.append(" FROM ");
-        generateFlatJoinChainWithMapping(join, planIdToAlias);
+        generateFlatJoinChainWithMapping(flattenedJoin, planIdToAlias);
         String fromClause = sql.substring(insertPos);
         sql.setLength(insertPos);
 
@@ -362,6 +365,17 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
         }
 
         sql.append(fromClause);
+
+        if (!hoistedConditions.isEmpty()) {
+            sql.append(" WHERE ");
+            for (int i = 0; i < hoistedConditions.size(); i++) {
+                if (i > 0) {
+                    sql.append(" AND ");
+                }
+                String qualifiedCond = qualifyCondition(hoistedConditions.get(i), planIdToAlias);
+                sql.append("(").append(qualifiedCond).append(")");
+            }
+        }
     }
 
     /**
@@ -373,10 +387,13 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
     private void generateProjectOnFilterJoin(Project project, List<Filter> filters, Join join) {
         // Two-pass approach: generate FROM first to build actual alias mapping,
         // then insert SELECT before it.
+        List<Expression> hoistedConditions = new java.util.ArrayList<>();
+        Join flattenedJoin = flattenJoinFilters(join, hoistedConditions);
+
         Map<Long, String> planIdToAlias = new HashMap<>();
         int insertPos = sql.length();
         sql.append(" FROM ");
-        generateFlatJoinChainWithMapping(join, planIdToAlias);
+        generateFlatJoinChainWithMapping(flattenedJoin, planIdToAlias);
         String fromClause = sql.substring(insertPos);
         sql.setLength(insertPos);
 
@@ -415,14 +432,16 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
 
         sql.append(fromClause);
 
-        // Add WHERE clause combining all filter conditions with AND
+        List<Expression> allConditions = new java.util.ArrayList<>(hoistedConditions);
+        for (Filter f : filters) {
+            allConditions.add(f.condition());
+        }
         sql.append(" WHERE ");
-        for (int i = 0; i < filters.size(); i++) {
+        for (int i = 0; i < allConditions.size(); i++) {
             if (i > 0) {
                 sql.append(" AND ");
             }
-            String qualifiedCond = qualifyCondition(filters.get(i).condition(), planIdToAlias);
-            // Wrap each filter condition in parentheses to preserve precedence
+            String qualifiedCond = qualifyCondition(allConditions.get(i), planIdToAlias);
             sql.append("(").append(qualifiedCond).append(")");
         }
     }
@@ -678,32 +697,39 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
                 current = f.child();
             }
             if (current instanceof Join join && hasAliasedChildren(join) && !containsSemiOrAntiJoin(join)) {
+                List<Expression> hoistedConditions = new java.util.ArrayList<>();
+                Join flattenedJoin = flattenJoinFilters(join, hoistedConditions);
+
                 Map<Long, String> planIdToAlias = new HashMap<>();
                 String selectPrefix = "SELECT *";
-                if (hasOverlappingColumns(join)) {
-                    String explicitList = buildExplicitSelectForJoinChain(join);
+                if (hasOverlappingColumns(flattenedJoin)) {
+                    String explicitList = buildExplicitSelectForJoinChain(flattenedJoin);
                     if (explicitList != null) selectPrefix = "SELECT " + explicitList;
                 }
                 sql.append(selectPrefix).append(" FROM ");
-                generateFlatJoinChainWithMapping(join, planIdToAlias);
+                generateFlatJoinChainWithMapping(flattenedJoin, planIdToAlias);
 
                 // In strict mode, resolve the join's child schema for proper
                 // DECIMAL division/aggregate dispatch in WHERE conditions
                 StructType joinSchema = null;
                 if (SparkCompatMode.isStrictMode()) {
                     try {
-                        joinSchema = join.schema();
+                        joinSchema = flattenedJoin.schema();
                     } catch (Exception e) {
                         LOG.debug("Schema resolution failed for Filter-on-Join: {}", e.getMessage());
                     }
                 }
 
+                List<Expression> allConditions = new java.util.ArrayList<>(hoistedConditions);
+                for (Filter f : filters) {
+                    allConditions.add(f.condition());
+                }
                 sql.append(" WHERE ");
-                for (int i = 0; i < filters.size(); i++) {
+                for (int i = 0; i < allConditions.size(); i++) {
                     if (i > 0) {
                         sql.append(" AND ");
                     }
-                    String qualifiedCond = qualifyCondition(filters.get(i).condition(), planIdToAlias, joinSchema);
+                    String qualifiedCond = qualifyCondition(allConditions.get(i), planIdToAlias, joinSchema);
                     sql.append("(").append(qualifiedCond).append(")");
                 }
                 return;
@@ -1457,10 +1483,13 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
         // then insert SELECT before it. This is necessary because complex join sources
         // (subqueries) may increment the alias counter internally during visit(),
         // causing predicted aliases to diverge from actual generated aliases.
+        List<Expression> hoistedConditions = new java.util.ArrayList<>();
+        Join flattenedJoin = flattenJoinFilters(join, hoistedConditions);
+
         Map<Long, String> planIdToAlias = new HashMap<>();
         int insertPos = sql.length();
         sql.append(" FROM ");
-        generateFlatJoinChainWithMapping(join, planIdToAlias);
+        generateFlatJoinChainWithMapping(flattenedJoin, planIdToAlias);
         String fromClause = sql.substring(insertPos);
         sql.setLength(insertPos);
 
@@ -1469,14 +1498,18 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
         sql.append(String.join(", ", buildAggregateSelectListQualified(plan, childSchema, planIdToAlias)));
         sql.append(fromClause);
 
-        // WHERE clause from filters (qualified)
-        if (!filters.isEmpty()) {
+        // WHERE clause: hoisted inner conditions + outer filter conditions
+        List<Expression> allConditions = new java.util.ArrayList<>(hoistedConditions);
+        for (Filter f : filters) {
+            allConditions.add(f.condition());
+        }
+        if (!allConditions.isEmpty()) {
             sql.append(" WHERE ");
-            for (int i = 0; i < filters.size(); i++) {
+            for (int i = 0; i < allConditions.size(); i++) {
                 if (i > 0) {
                     sql.append(" AND ");
                 }
-                String qualifiedCond = qualifyCondition(filters.get(i).condition(), planIdToAlias);
+                String qualifiedCond = qualifyCondition(allConditions.get(i), planIdToAlias);
                 sql.append("(").append(qualifiedCond).append(")");
             }
         }
