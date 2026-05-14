@@ -101,11 +101,32 @@ public final class TableScan extends LogicalPlan {
                 com.thunderduck.generator.SQLQuoting.quoteIdentifier(source));
             case PARQUET -> "SELECT * FROM read_parquet(%s)".formatted(
                 com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
-            case DELTA -> "SELECT * FROM delta_scan(%s)".formatted(
-                com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
+            case DELTA -> deltaScanSQL();
             case ICEBERG -> "SELECT * FROM iceberg_scan(%s)".formatted(
                 com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
         };
+    }
+
+    /**
+     * Builds the {@code SELECT * FROM delta_scan(...)} expression, honoring optional
+     * time-travel parameters from the options map: {@code version} (numeric, emitted
+     * unquoted) and {@code timestamp} (string literal, quote-escaped). At most one is
+     * applied — if both are set, version wins (mirrors DeltaLakeReader's mutex
+     * already enforced at construction time).
+     */
+    private String deltaScanSQL() {
+        StringBuilder sql = new StringBuilder("SELECT * FROM delta_scan(");
+        sql.append(com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
+        String version = options.get("version");
+        String timestamp = options.get("timestamp");
+        if (version != null && !version.isEmpty()) {
+            sql.append(", version => ").append(version);
+        } else if (timestamp != null && !timestamp.isEmpty()) {
+            sql.append(", timestamp => ").append(
+                com.thunderduck.generator.SQLQuoting.quoteLiteral(timestamp));
+        }
+        sql.append(")");
+        return sql.toString();
     }
 
     @Override
