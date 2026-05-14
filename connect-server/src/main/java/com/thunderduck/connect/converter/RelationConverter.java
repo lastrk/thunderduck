@@ -248,7 +248,10 @@ public class RelationConverter {
                     reader.atTimestamp(timestampAsOf);
                 }
 
-                // TODO(phase-1 task #20): infer schema via DESCRIBE delta_scan(...)
+                StructType schema = inferDeltaSchema(reader);
+                if (schema != null) {
+                    reader.withSchema(schema);
+                }
                 logger.debug("Creating TableScan for delta: {}", reader);
                 return reader.toTableScan();
             }
@@ -2433,6 +2436,36 @@ public class RelationConverter {
             return schema;
         } catch (Exception e) {
             logger.warn("Failed to infer schema for table {}: {}", tableName, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Infers the schema of a Delta Lake table using DuckDB's DESCRIBE on delta_scan(...).
+     * Reuses {@link DeltaLakeReader#toSQL()} so the time-travel options used for
+     * inference match exactly what the eventual TableScan will emit at execution time.
+     *
+     * @param reader the configured DeltaLakeReader (path + optional version/timestamp)
+     * @return the inferred schema, or null if schema inference is unavailable
+     */
+    private StructType inferDeltaSchema(DeltaLakeReader reader) {
+        if (schemaInferrer == null) {
+            logger.debug("Schema inferrer not available, returning null schema for delta: {}",
+                reader.tablePath());
+            return null;
+        }
+
+        try {
+            String sql = "SELECT * FROM " + reader.toSQL();
+            StructType schema = schemaInferrer.inferSchema(sql);
+            // Spark treats all source columns as nullable=true when reading delta files,
+            // mirroring the parquet treatment above.
+            schema = schema.withAllNullable();
+            logger.debug("Inferred schema for delta {}: {}", reader.tablePath(), schema);
+            return schema;
+        } catch (Exception e) {
+            logger.warn("Failed to infer schema for delta {}: {}",
+                reader.tablePath(), e.getMessage());
             return null;
         }
     }
