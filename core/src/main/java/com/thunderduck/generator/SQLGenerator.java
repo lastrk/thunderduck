@@ -1373,6 +1373,43 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
             return;
         }
 
+        // Special case: Aggregate on Project(withColumn)* on Filter(s) on Join.
+        // Rewrites the Aggregate's expressions inline (substituting withColumn aliases with
+        // their source expressions) so the existing flat-join path can handle it without
+        // duplicating any rendering logic.
+        {
+            LogicalPlan current = child;
+            Map<String, Expression> subs = new java.util.LinkedHashMap<>();
+            while (current instanceof Project p && isWithColumnProject(p)) {
+                List<Expression> projs = p.projections();
+                List<String> als = p.aliases();
+                for (int i = 1; i < projs.size(); i++) {
+                    String a = als.get(i);
+                    if (a != null && !a.isEmpty()) subs.put(a, projs.get(i));
+                }
+                current = p.child();
+            }
+            if (!subs.isEmpty()) {
+                List<Filter> filters = new java.util.ArrayList<>();
+                while (current instanceof Filter f) { filters.add(f); current = f.child(); }
+                if (current instanceof Join join && !containsSemiOrAntiJoin(join)) {
+                    List<Expression> newGrouping = plan.groupingExpressions().stream()
+                        .map(e -> rewriteGroupingExpr(e, subs))
+                        .collect(java.util.stream.Collectors.toList());
+                    List<Aggregate.AggregateExpression> newAgg = plan.aggregateExpressions().stream()
+                        .map(e -> rewriteAggExpr(e, subs))
+                        .collect(java.util.stream.Collectors.toList());
+                    LogicalPlan rewrittenChild = join;
+                    for (int i = filters.size() - 1; i >= 0; i--) {
+                        rewrittenChild = new Filter(rewrittenChild, filters.get(i).condition());
+                    }
+                    visitAggregate(new Aggregate(rewrittenChild, newGrouping, newAgg,
+                        plan.havingCondition(), plan.groupingSets(), plan.selectOrder()));
+                    return;
+                }
+            }
+        }
+
         // Resolve child schema once for type-aware SQL generation
         com.thunderduck.types.StructType childSchema = null;
         try {
@@ -1522,6 +1559,83 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
             sql.append(" HAVING ");
             sql.append(qualifyCondition(plan.havingCondition(), planIdToAlias));
         }
+    }
+
+    /**
+     * Returns true if this Project was created by .withColumn() — its first projection
+     * is a StarExpression that passes through existing columns unchanged.
+     */
+    private static boolean isWithColumnProject(Project p) {
+        List<Expression> projs = p.projections();
+        return !projs.isEmpty() && projs.get(0) instanceof StarExpression;
+    }
+
+    /**
+     * Substitutes withColumn aliases inside an expression tree.
+     * Unqualified column names found in {@code subs} are replaced by their source expressions.
+     * Used for aggregate arguments and inner positions where no output alias is needed.
+     */
+    private static Expression substituteExpr(Expression expr, Map<String, Expression> subs) {
+        if (expr instanceof UnresolvedColumn col && !col.isQualified()) {
+            return subs.getOrDefault(col.columnName(), expr);
+        }
+        if (expr instanceof AliasExpression a) {
+            Expression inner = substituteExpr(a.expression(), subs);
+            return inner == a.expression() ? a : new AliasExpression(inner, a.alias());
+        }
+        if (expr instanceof BinaryExpression b) {
+            Expression l = substituteExpr(b.left(), subs), r = substituteExpr(b.right(), subs);
+            return (l == b.left() && r == b.right()) ? b : new BinaryExpression(l, b.operator(), r);
+        }
+        if (expr instanceof FunctionCall fc) {
+            List<Expression> args = fc.arguments().stream()
+                .map(a -> substituteExpr(a, subs)).collect(java.util.stream.Collectors.toList());
+            boolean changed = java.util.stream.IntStream.range(0, args.size())
+                .anyMatch(i -> args.get(i) != fc.arguments().get(i));
+            return changed ? new FunctionCall(fc.functionName(), args, fc.dataType(), fc.nullable(), fc.distinct()) : fc;
+        }
+        if (expr instanceof UnaryExpression u) {
+            Expression inner = substituteExpr(u.operand(), subs);
+            return inner == u.operand() ? u : new UnaryExpression(u.operator(), inner);
+        }
+        if (expr instanceof CaseWhenExpression cw) {
+            List<Expression> conds = cw.conditions().stream().map(c -> substituteExpr(c, subs)).toList();
+            List<Expression> thens = cw.thenBranches().stream().map(t -> substituteExpr(t, subs)).toList();
+            Expression els = cw.elseBranch() != null ? substituteExpr(cw.elseBranch(), subs) : null;
+            return new CaseWhenExpression(conds, thens, els);
+        }
+        return expr;
+    }
+
+    /**
+     * Rewrites a grouping expression by substituting withColumn aliases.
+     * Bare column references that map to a withColumn alias are wrapped in
+     * AliasExpression so the output column retains its original name (needed for ORDER BY).
+     */
+    private static Expression rewriteGroupingExpr(Expression expr, Map<String, Expression> subs) {
+        if (expr instanceof UnresolvedColumn col && !col.isQualified() && subs.containsKey(col.columnName())) {
+            return new AliasExpression(subs.get(col.columnName()), col.columnName());
+        }
+        if (expr instanceof AliasExpression a) {
+            Expression inner = substituteExpr(a.expression(), subs);
+            return inner == a.expression() ? a : new AliasExpression(inner, a.alias());
+        }
+        return expr;
+    }
+
+    /**
+     * Rewrites an AggregateExpression by substituting withColumn aliases in its argument.
+     */
+    private static Aggregate.AggregateExpression rewriteAggExpr(
+            Aggregate.AggregateExpression aggExpr, Map<String, Expression> subs) {
+        if (aggExpr.isComposite()) {
+            Expression raw = substituteExpr(aggExpr.rawExpression(), subs);
+            return raw == aggExpr.rawExpression() ? aggExpr : new Aggregate.AggregateExpression(raw, aggExpr.alias());
+        }
+        if (aggExpr.argument() == null) return aggExpr;
+        Expression arg = substituteExpr(aggExpr.argument(), subs);
+        return arg == aggExpr.argument() ? aggExpr
+            : new Aggregate.AggregateExpression(aggExpr.function(), arg, aggExpr.alias(), aggExpr.isDistinct());
     }
 
     /**
