@@ -13,6 +13,10 @@ SPARK_DRIVER_MEMORY="${SPARK_DRIVER_MEMORY:-4g}"
 SPARK_MASTER="${SPARK_MASTER:-local[*]}"
 SPARK_AQE_ENABLED="${SPARK_AQE_ENABLED:-false}"
 SPARK_BROADCAST_THRESHOLD="${SPARK_BROADCAST_THRESHOLD:--1}"
+# Maven coordinates to pull at startup. Defaults to delta-spark so the reference
+# server can read/write Delta Lake tables in differential tests. Override (or set
+# to empty) to skip extra packages.
+SPARK_EXTRA_PACKAGES="${SPARK_EXTRA_PACKAGES:-io.delta:delta-spark_2.13:4.0.0}"
 
 # Colors for output
 RED='\033[0;31m'
@@ -69,9 +73,21 @@ fi
 #   spark.metrics.enabled=false                         - disable metrics system
 #   spark.sql.streaming.forceDeleteTempCheckpointLocation=true - skip stale checkpoint checks
 #
+# Optional --packages and Delta Lake SQL extensions when SPARK_EXTRA_PACKAGES
+# is non-empty (default pulls delta-spark). Empty value skips package resolution.
+PACKAGES_ARGS=""
+DELTA_CONF=""
+if [ -n "$SPARK_EXTRA_PACKAGES" ]; then
+    echo -e "${BLUE}Extra packages: ${SPARK_EXTRA_PACKAGES}${NC}"
+    PACKAGES_ARGS="--packages ${SPARK_EXTRA_PACKAGES}"
+    DELTA_CONF="--conf spark.sql.extensions=io.delta.sql.DeltaSparkSessionExtension \
+        --conf spark.sql.catalog.spark_catalog=org.apache.spark.sql.delta.catalog.DeltaCatalog"
+fi
+
 "$SPARK_HOME/sbin/start-connect-server.sh" \
     --master "${SPARK_MASTER}" \
     --driver-memory ${SPARK_DRIVER_MEMORY} \
+    ${PACKAGES_ARGS} \
     --conf spark.driver.host=localhost \
     --conf spark.driver.bindAddress=127.0.0.1 \
     --conf spark.connect.grpc.binding.port=${SPARK_PORT} \
@@ -83,6 +99,7 @@ fi
     --conf spark.sql.catalogImplementation=in-memory \
     --conf spark.metrics.enabled=false \
     --conf spark.sql.streaming.forceDeleteTempCheckpointLocation=true \
+    ${DELTA_CONF} \
     ${WAREHOUSE_CONF} \
     > "${SPARK_LOG_DIR}/start.log" 2>&1 &
 
