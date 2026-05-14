@@ -1373,21 +1373,20 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
             return;
         }
 
-        // Special case: Aggregate on Project(withColumn)* on Filter(s) on Join.
-        // Rewrites the Aggregate's expressions inline (substituting withColumn aliases with
-        // their source expressions) so the existing flat-join path can handle it without
-        // duplicating any rendering logic.
+        // Special case: Aggregate on WithColumns* on Filter(s) on Join.
+        // .withColumn() produces WithColumns nodes. Rewrites the Aggregate's expressions
+        // inline (substituting withColumn aliases with their source expressions) so the
+        // existing flat-join path can handle it without duplicating any rendering logic.
         {
             LogicalPlan current = child;
             Map<String, Expression> subs = new java.util.LinkedHashMap<>();
-            while (current instanceof Project p && isWithColumnProject(p)) {
-                List<Expression> projs = p.projections();
-                List<String> als = p.aliases();
-                for (int i = 1; i < projs.size(); i++) {
-                    String a = als.get(i);
-                    if (a != null && !a.isEmpty()) subs.put(a, projs.get(i));
+            while (current instanceof WithColumns wc) {
+                List<String> names = wc.columnNames();
+                List<Expression> exprs = wc.columnExpressions();
+                for (int i = 0; i < names.size(); i++) {
+                    subs.put(names.get(i), exprs.get(i));
                 }
-                current = p.child();
+                current = wc.child();
             }
             if (!subs.isEmpty()) {
                 List<Filter> filters = new java.util.ArrayList<>();
@@ -1559,15 +1558,6 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
             sql.append(" HAVING ");
             sql.append(qualifyCondition(plan.havingCondition(), planIdToAlias));
         }
-    }
-
-    /**
-     * Returns true if this Project was created by .withColumn() — its first projection
-     * is a StarExpression that passes through existing columns unchanged.
-     */
-    private static boolean isWithColumnProject(Project p) {
-        List<Expression> projs = p.projections();
-        return !projs.isEmpty() && projs.get(0) instanceof StarExpression;
     }
 
     /**
