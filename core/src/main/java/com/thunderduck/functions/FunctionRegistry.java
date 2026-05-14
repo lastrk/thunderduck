@@ -316,54 +316,31 @@ public class FunctionRegistry {
         DIRECT_MAPPINGS.put("sha1", "sha1");
         DIRECT_MAPPINGS.put("sha2", "sha256"); // Spark sha2(str, 256) → DuckDB sha256(str)
 
-        // Hashing — Spark hash(c1, ..., cN) / xxhash64(c1, ..., cN) are variadic
-        // and serialize each column per-type before hashing the combined buffer.
-        // The hashfuncs community extension (loaded in DuckDBRuntime) provides
-        // xxh64(input[, seed]) and murmurhash3_32(input[, seed]), each taking a
-        // single value. To translate, we CAST each Spark argument to VARCHAR and
-        // concat them with a delimiter, then hash.
-        //
-        // Type contract: hashfuncs.xxh64 returns UBIGINT and murmurhash3_32
-        // returns UINTEGER (unsigned); Spark's xxhash64 / hash return signed
-        // LONG / INT. We MUST cast the hashfuncs result to BIGINT / INTEGER so
-        // downstream arithmetic that assumes signed semantics works (e.g. the
-        // common `pmod(xxhash64(...), Long.MaxValue) - K` pattern fails with
-        // "Out of Range Error: Overflow in subtraction of UINT64" when the
-        // unsigned value is smaller than the constant K).
-        //
-        // The algorithm matches Spark's (xxHash64 / MurmurHash3-32) and the
-        // return type matches (LONG / INT), but the input bytes differ from
-        // Spark's per-type serialization, so OUTPUT VALUES ARE NOT BIT-
-        // EQUIVALENT to Spark's. Use only for deterministic spreading /
-        // partitioning within thunderduck; DO NOT compare these hashes to
-        // values precomputed by Spark.
-        CUSTOM_TRANSLATORS.put("xxhash64", args -> {
-            if (args.length == 0) {
-                throw new IllegalArgumentException("xxhash64 requires at least one argument");
-            }
-            if (args.length == 1) {
-                return "CAST(xxh64(CAST(" + args[0] + " AS VARCHAR)) AS BIGINT)";
-            }
-            StringBuilder sb = new StringBuilder("CAST(xxh64(concat_ws('|'");
-            for (String a : args) {
-                sb.append(", CAST(").append(a).append(" AS VARCHAR)");
-            }
-            sb.append(")) AS BIGINT)");
-            return sb.toString();
-        });
+        // Spark hash() — Murmur3-based hash returning signed INT32, seed 42.
+        // Strict mode: use spark_hash() from the thdck_spark_funcs ext4 extension
+        // (bit-for-bit Spark parity including NaN canonicalization, sign-extension
+        // for narrow ints, and DECIMAL/INTERVAL/nested-type handling).
+        // Relaxed mode: unsupported — DuckDB has no Murmur3 variant matching Spark's
+        // canonicalization, and the hashfuncs community extension returns unsigned
+        // values that don't bit-match Spark.
         CUSTOM_TRANSLATORS.put("hash", args -> {
-            if (args.length == 0) {
-                throw new IllegalArgumentException("hash requires at least one argument");
+            if (!SparkCompatMode.isStrictMode()) {
+                throw new UnsupportedOperationException(
+                    "hash() requires strict Spark compatibility mode. " +
+                    "Set THUNDERDUCK_COMPAT_MODE=strict (or build with -Pbuild-extension).");
             }
-            if (args.length == 1) {
-                return "CAST(murmurhash3_32(CAST(" + args[0] + " AS VARCHAR)) AS INTEGER)";
+            return "spark_hash(" + String.join(", ", args) + ")";
+        });
+
+        // Spark xxhash64() — xxHash64 returning signed INT64, seed 42. Same
+        // strict-only rationale as hash() above.
+        CUSTOM_TRANSLATORS.put("xxhash64", args -> {
+            if (!SparkCompatMode.isStrictMode()) {
+                throw new UnsupportedOperationException(
+                    "xxhash64() requires strict Spark compatibility mode. " +
+                    "Set THUNDERDUCK_COMPAT_MODE=strict (or build with -Pbuild-extension).");
             }
-            StringBuilder sb = new StringBuilder("CAST(murmurhash3_32(concat_ws('|'");
-            for (String a : args) {
-                sb.append(", CAST(").append(a).append(" AS VARCHAR)");
-            }
-            sb.append(")) AS INTEGER)");
-            return sb.toString();
+            return "spark_xxhash64(" + String.join(", ", args) + ")";
         });
 
         // Custom translator for locate - Spark and DuckDB have different argument orders
@@ -1517,6 +1494,22 @@ public class FunctionRegistry {
      * fall back to the legacy inference logic in ExpressionConverter.
      */
     private static void initializeFunctionMetadata() {
+        // Hash functions (strict-mode only via thdck_spark_funcs ext4 extension):
+        // fixed return type, never NULL. Actual SQL generation goes through
+        // CUSTOM_TRANSLATORS; metadata is consumed by TypeInferenceEngine at
+        // planning time, which runs before the strict/relaxed dispatch.
+        FUNCTION_METADATA.put("hash", FunctionMetadata.builder("hash")
+            .duckdbName("spark_hash")
+            .returnType(FunctionMetadata.constantType(IntegerType.get()))
+            .nullable(FunctionMetadata.alwaysNonNull())
+            .build());
+
+        FUNCTION_METADATA.put("xxhash64", FunctionMetadata.builder("xxhash64")
+            .duckdbName("spark_xxhash64")
+            .returnType(FunctionMetadata.constantType(LongType.get()))
+            .nullable(FunctionMetadata.alwaysNonNull())
+            .build());
+
         // Null-coalescing functions: return first argument's type, non-null if ANY arg is non-null
         FUNCTION_METADATA.put("greatest", FunctionMetadata.builder("greatest")
             .duckdbName("greatest")

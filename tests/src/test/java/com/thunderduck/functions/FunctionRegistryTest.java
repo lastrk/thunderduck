@@ -1,9 +1,15 @@
 package com.thunderduck.functions;
 
+import com.thunderduck.runtime.SparkCompatMode;
 import com.thunderduck.test.TestBase;
+import com.thunderduck.types.IntegerType;
+import com.thunderduck.types.LongType;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+
+import java.util.List;
 
 import static org.assertj.core.api.Assertions.*;
 
@@ -610,59 +616,105 @@ public class FunctionRegistryTest extends TestBase {
         }
     }
 
-    // ==================== Hash Function Tests ====================
+    // ==================== Hash Function Tests (ext4 strict-mode-only) ====================
 
     @Nested
-    @DisplayName("Hash Function Mappings")
+    @DisplayName("Hash Function Mappings (strict mode required)")
     class HashFunctionMappings {
 
-        @Test
-        @DisplayName("TC-FUNC-051: xxhash64 single-arg routes through hashfuncs xxh64 with BIGINT cast")
-        void testXxhash64SingleArg() {
-            logStep("Translate Spark xxhash64(col) to hashfuncs xxh64 wrapped in CAST AS BIGINT");
-
-            String result = FunctionRegistry.translate("xxhash64", "id");
-
-            // hashfuncs xxh64 returns UBIGINT (unsigned); Spark's xxhash64 returns
-            // signed LONG. We cast to BIGINT so downstream signed arithmetic (e.g.
-            // `pmod(xxhash64(...), Long.MaxValue) - K`) works without UINT64 underflow.
-            assertThat(result).isEqualTo("CAST(xxh64(CAST(id AS VARCHAR)) AS BIGINT)");
+        @AfterEach
+        void resetCompatMode() {
+            SparkCompatMode.setExtensionLoaded(false);
         }
 
         @Test
-        @DisplayName("TC-FUNC-052: xxhash64 multi-arg concats with '|' delimiter, wrapped in BIGINT cast")
+        @DisplayName("TC-FUNC-HASH-001: hash() routes to spark_hash in strict mode")
+        void testHashStrictMode() {
+            logStep("Translate Spark hash(a, b) with extension loaded");
+            SparkCompatMode.setExtensionLoaded(true);
+
+            String result = FunctionRegistry.translate("hash", "a", "b");
+
+            assertThat(result).isEqualTo("spark_hash(a, b)");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-HASH-002: xxhash64() routes to spark_xxhash64 in strict mode")
+        void testXxhash64StrictMode() {
+            logStep("Translate Spark xxhash64(c) with extension loaded");
+            SparkCompatMode.setExtensionLoaded(true);
+
+            String result = FunctionRegistry.translate("xxhash64", "c");
+
+            assertThat(result).isEqualTo("spark_xxhash64(c)");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-HASH-003: hash() throws in relaxed mode")
+        void testHashRelaxedThrows() {
+            logStep("Translate hash() with extension NOT loaded");
+            SparkCompatMode.setExtensionLoaded(false);
+
+            assertThatThrownBy(() -> FunctionRegistry.translate("hash", "a"))
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("strict Spark compatibility mode");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-HASH-004: xxhash64() throws in relaxed mode")
+        void testXxhash64RelaxedThrows() {
+            logStep("Translate xxhash64() with extension NOT loaded");
+            SparkCompatMode.setExtensionLoaded(false);
+
+            assertThatThrownBy(() -> FunctionRegistry.translate("xxhash64", "a"))
+                .isInstanceOf(UnsupportedOperationException.class)
+                .hasMessageContaining("strict Spark compatibility mode");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-HASH-005: variadic — zero-arg hash() returns spark_hash()")
+        void testHashZeroArg() {
+            logStep("Zero-arg hash() should generate spark_hash() (returns seed 42)");
+            SparkCompatMode.setExtensionLoaded(true);
+
+            String result = FunctionRegistry.translate("hash");
+
+            assertThat(result).isEqualTo("spark_hash()");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-HASH-006: variadic — multi-arg xxhash64()")
         void testXxhash64MultiArg() {
-            logStep("Translate Spark xxhash64(c1, c2, c3) to hashfuncs xxh64");
+            logStep("xxhash64(a, b, c) — variadic pass-through");
+            SparkCompatMode.setExtensionLoaded(true);
 
-            String result = FunctionRegistry.translate("xxhash64", "id", "1", "name");
+            String result = FunctionRegistry.translate("xxhash64", "a", "b", "c");
 
-            // Multi-arg Spark xxhash64 is variadic; we concat_ws then hash and
-            // cast to BIGINT (matching Spark's signed LONG return type).
-            assertThat(result).isEqualTo(
-                "CAST(xxh64(concat_ws('|', CAST(id AS VARCHAR), CAST(1 AS VARCHAR), CAST(name AS VARCHAR))) AS BIGINT)");
+            assertThat(result).isEqualTo("spark_xxhash64(a, b, c)");
         }
 
         @Test
-        @DisplayName("TC-FUNC-053: hash single-arg routes through hashfuncs murmurhash3_32 with INTEGER cast")
-        void testHashSingleArg() {
-            logStep("Translate Spark hash(col) to hashfuncs murmurhash3_32 wrapped in CAST AS INTEGER");
+        @DisplayName("TC-FUNC-HASH-007: metadata — hash returns INTEGER, never null")
+        void testHashMetadata() {
+            logStep("FunctionRegistry.getMetadata(\"hash\") returns INTEGER + non-null");
 
-            String result = FunctionRegistry.translate("hash", "id");
+            var metadata = FunctionRegistry.getMetadata("hash");
 
-            // hashfuncs murmurhash3_32 returns UINTEGER (unsigned); Spark's hash
-            // returns signed INT. Cast to INTEGER for signed arithmetic compatibility.
-            assertThat(result).isEqualTo("CAST(murmurhash3_32(CAST(id AS VARCHAR)) AS INTEGER)");
+            assertThat(metadata).isPresent();
+            assertThat(metadata.get().resolveReturnType(List.of())).isInstanceOf(IntegerType.class);
+            assertThat(metadata.get().resolveNullable(List.of())).isFalse();
         }
 
         @Test
-        @DisplayName("TC-FUNC-054: hash multi-arg concats with '|' delimiter, wrapped in INTEGER cast")
-        void testHashMultiArg() {
-            logStep("Translate Spark hash(c1, c2) to hashfuncs murmurhash3_32");
+        @DisplayName("TC-FUNC-HASH-008: metadata — xxhash64 returns BIGINT, never null")
+        void testXxhash64Metadata() {
+            logStep("FunctionRegistry.getMetadata(\"xxhash64\") returns BIGINT + non-null");
 
-            String result = FunctionRegistry.translate("hash", "partkey", "slot");
+            var metadata = FunctionRegistry.getMetadata("xxhash64");
 
-            assertThat(result).isEqualTo(
-                "CAST(murmurhash3_32(concat_ws('|', CAST(partkey AS VARCHAR), CAST(slot AS VARCHAR))) AS INTEGER)");
+            assertThat(metadata).isPresent();
+            assertThat(metadata.get().resolveReturnType(List.of())).isInstanceOf(LongType.class);
+            assertThat(metadata.get().resolveNullable(List.of())).isFalse();
         }
     }
 }
