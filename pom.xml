@@ -17,12 +17,15 @@
         <maven.compiler.release>21</maven.compiler.release>
 
         <!-- Dependency versions -->
-        <!-- Upgraded to 1.5.5.0 (Mars 2026) to match extension DuckDB version -->
-        <duckdb.version>1.5.0.0</duckdb.version>
+        <!-- Matches the ext4 release's v1.5.1 extension binaries -->
+        <duckdb.version>1.5.1.0</duckdb.version>
 
-        <!-- Extension binary release (downloaded anonymously from public GitHub Releases) -->
+        <!-- Extension binary release (downloaded anonymously from public GitHub Releases).
+             The ext4 release bundles binaries for multiple DuckDB versions; the
+             extension.duckdb.version property selects which set is downloaded. -->
         <extension.repo>lastrk/thunderduck-duckdb-extension</extension.repo>
-        <extension.tag>duckdb1.5.0-ext3</extension.tag>
+        <extension.tag>ext4</extension.tag>
+        <extension.duckdb.version>v1.5.1</extension.duckdb.version>
         <extension.name>thdck_spark_funcs</extension.name>
         <extension.base.url>https://github.com/${extension.repo}/releases/download/${extension.tag}</extension.base.url>
         <arrow.version>18.3.0</arrow.version>
@@ -325,7 +328,7 @@
 
                                         <!-- linux_amd64 -->
                                         <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64"/>
-                                        <get src="${extension.base.url}/${extension.name}-linux_amd64.duckdb_extension"
+                                        <get src="${extension.base.url}/${extension.name}-${extension.duckdb.version}-linux_amd64.duckdb_extension"
                                              dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/${extension.name}.duckdb_extension"
                                              skipexisting="true"
                                              verbose="true"
@@ -333,7 +336,7 @@
 
                                         <!-- linux_arm64 -->
                                         <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64"/>
-                                        <get src="${extension.base.url}/${extension.name}-linux_arm64.duckdb_extension"
+                                        <get src="${extension.base.url}/${extension.name}-${extension.duckdb.version}-linux_arm64.duckdb_extension"
                                              dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64/${extension.name}.duckdb_extension"
                                              skipexisting="true"
                                              verbose="true"
@@ -341,7 +344,7 @@
 
                                         <!-- osx_amd64 -->
                                         <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64"/>
-                                        <get src="${extension.base.url}/${extension.name}-osx_amd64.duckdb_extension"
+                                        <get src="${extension.base.url}/${extension.name}-${extension.duckdb.version}-osx_amd64.duckdb_extension"
                                              dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64/${extension.name}.duckdb_extension"
                                              skipexisting="true"
                                              verbose="true"
@@ -349,7 +352,7 @@
 
                                         <!-- osx_arm64 -->
                                         <mkdir dir="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64"/>
-                                        <get src="${extension.base.url}/${extension.name}-osx_arm64.duckdb_extension"
+                                        <get src="${extension.base.url}/${extension.name}-${extension.duckdb.version}-osx_arm64.duckdb_extension"
                                              dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64/${extension.name}.duckdb_extension"
                                              skipexisting="true"
                                              verbose="true"

@@ -1215,6 +1215,21 @@ public final class TypeInferenceEngine {
         DataType declaredType = func.dataType();
         String funcName = func.functionName().toLowerCase();
 
+        // When the FunctionCall was constructed with an unresolved type (the SparkSQLAstBuilder
+        // catch-all path uses UnresolvedType.expressionString() for any generic function),
+        // consult FUNCTION_METADATA first. This makes FunctionRegistry's metadata the
+        // canonical source of truth for return types of registered functions
+        // (hash → INTEGER, xxhash64 → BIGINT, etc.).
+        if (UnresolvedType.isUnresolved(declaredType)) {
+            var meta = com.thunderduck.functions.FunctionRegistry.getMetadata(funcName);
+            if (meta.isPresent()) {
+                DataType resolved = meta.get().resolveReturnType(func.arguments());
+                if (!UnresolvedType.isUnresolved(resolved) && !(resolved instanceof StringType)) {
+                    return resolved;
+                }
+            }
+        }
+
         // Handle ArrayType with unresolved elements
         if (declaredType instanceof ArrayType arrType) {
             boolean hasUnresolved = UnresolvedType.containsUnresolved(arrType) ||
