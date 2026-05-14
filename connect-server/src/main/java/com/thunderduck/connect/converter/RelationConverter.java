@@ -204,37 +204,8 @@ public class RelationConverter {
             // behavior so .format("PARQUET") doesn't surface as "Unsupported data
             // source format: PARQUET".
             if ("parquet".equalsIgnoreCase(format) || format == null || format.isEmpty()) {
-                Map<String, String> options = dataSource.getOptionsMap();
-
-                // Get the path from options or paths list (PySpark uses various methods)
-                String path = null;
-
-                // Method 1: Check paths list first (most common for read.parquet())
-                if (dataSource.getPathsCount() > 0) {
-                    path = dataSource.getPaths(0);
-                    logger.debug("Got path from paths list: {}", path);
-                }
-
-                // Method 2: Check options map
-                if (path == null || path.isEmpty()) {
-                    path = options.get("path");
-                    if (path != null && !path.isEmpty()) {
-                        logger.debug("Got path from options['path']: {}", path);
-                    }
-                }
-
-                // Method 3: Check paths option
-                if (path == null || path.isEmpty()) {
-                    String pathsOption = options.get("paths");
-                    if (pathsOption != null && !pathsOption.isEmpty()) {
-                        path = pathsOption.split(",")[0].trim();
-                        logger.debug("Got path from options['paths']: {}", path);
-                    }
-                }
-
-                if (path == null || path.isEmpty()) {
-                    logger.error("No path found. Options: {}, Paths count: {}",
-                        options, dataSource.getPathsCount());
+                String path = extractFirstPath(dataSource);
+                if (path == null) {
                     throw new PlanConversionException("No path specified for parquet read");
                 }
 
@@ -258,6 +229,44 @@ public class RelationConverter {
         } else {
             throw new PlanConversionException("Read relation must have either data_source or named_table");
         }
+    }
+
+    /**
+     * Extracts the first usable path from a Read.DataSource, checking the three places
+     * PySpark may stash it: the explicit paths list, options["path"], and options["paths"]
+     * (a comma-separated form). Returns null if none yield a non-empty value. Callers
+     * are responsible for raising a format-specific error message.
+     */
+    private String extractFirstPath(Read.DataSource dataSource) {
+        Map<String, String> options = dataSource.getOptionsMap();
+        String path = null;
+
+        if (dataSource.getPathsCount() > 0) {
+            path = dataSource.getPaths(0);
+            logger.debug("Got path from paths list: {}", path);
+        }
+
+        if (path == null || path.isEmpty()) {
+            path = options.get("path");
+            if (path != null && !path.isEmpty()) {
+                logger.debug("Got path from options['path']: {}", path);
+            }
+        }
+
+        if (path == null || path.isEmpty()) {
+            String pathsOption = options.get("paths");
+            if (pathsOption != null && !pathsOption.isEmpty()) {
+                path = pathsOption.split(",")[0].trim();
+                logger.debug("Got path from options['paths']: {}", path);
+            }
+        }
+
+        if (path == null || path.isEmpty()) {
+            logger.error("No path found. Options: {}, Paths count: {}",
+                options, dataSource.getPathsCount());
+            return null;
+        }
+        return path;
     }
 
     /**
