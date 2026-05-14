@@ -2,11 +2,15 @@ package com.thunderduck.logical;
 
 import com.thunderduck.expression.BinaryExpression;
 import com.thunderduck.expression.BinaryExpression.Operator;
+import com.thunderduck.expression.AliasExpression;
+import com.thunderduck.expression.FunctionCall;
 import com.thunderduck.expression.UnresolvedColumn;
+import com.thunderduck.logical.Aggregate.AggregateExpression;
 import com.thunderduck.test.TestBase;
 import com.thunderduck.test.TestCategories;
 import com.thunderduck.generator.SQLGenerator;
 
+import java.util.List;
 import org.junit.jupiter.api.*;
 import static org.assertj.core.api.Assertions.*;
 
@@ -98,5 +102,44 @@ public class JoinAliasFlatteningTest extends TestBase {
 
         String sql = join.toSQL(generator);
         assertThat(sql).contains("\"n1\"");
+    }
+
+    @Test
+    @DisplayName("Aggregate over WithColumns over Join inlines withColumn expressions (Q7 pattern)")
+    void testAggregateOverWithColumnsInlinesExpressions() {
+        // Simulates: join.withColumn("l_year", year(l_shipdate))
+        //                .groupBy(col("n1.n_name").alias("supp_nation"), "l_year")
+        //                .agg(sum("volume"))
+        var supplier = new TableScan("supplier", TableScan.TableFormat.TABLE, null);
+        var nation = new TableScan("nation", TableScan.TableFormat.TABLE, null);
+        var n1 = new AliasedRelation(nation, "n1", null);
+
+        var join = new Join(supplier, n1, Join.JoinType.INNER,
+            eq("s_nationkey", "n1.n_nationkey"));
+
+        var yearExpr = FunctionCall.of("year", new UnresolvedColumn("l_shipdate"),
+            com.thunderduck.types.IntegerType.get());
+        var withCols = new WithColumns(join, List.of("l_year"), List.of(yearExpr));
+
+        var grouping = List.<com.thunderduck.expression.Expression>of(
+            new AliasExpression(new UnresolvedColumn("n_name", "n1"), "supp_nation"),
+            new UnresolvedColumn("l_year")
+        );
+        var agg = List.of(new AggregateExpression("sum",
+            new UnresolvedColumn("l_extendedprice"), "revenue"));
+
+        var aggregate = new Aggregate(withCols, grouping, agg);
+        String sql = generator.generate(aggregate);
+
+        // n1 alias must be visible — not buried in a subquery
+        assertThat(sql).contains("\"n1\"");
+        // No subquery wrapping for the withcol layer
+        assertThat(sql).doesNotContain("_withcol_subquery");
+        // l_year in GROUP BY must be inlined to year(...), not the synthetic column name
+        assertThat(sql).contains("GROUP BY");
+        assertThat(sql).satisfiesAnyOf(
+            s -> assertThat(s).contains("year("),
+            s -> assertThat(s).contains("year(\"l_shipdate\")")
+        );
     }
 }
