@@ -10,6 +10,7 @@ import com.thunderduck.logical.LocalDataRelation;
 import com.thunderduck.logical.RangeRelation;
 import com.thunderduck.generator.SQLQuoting;
 import com.thunderduck.generator.SQLGenerator;
+import com.thunderduck.io.DeltaLakeReader;
 import com.thunderduck.connect.service.StatisticsOperationHandler;
 import com.thunderduck.connect.util.PathSchemeNormalizer;
 import com.thunderduck.schema.SchemaInferrer;
@@ -215,6 +216,41 @@ public class RelationConverter {
                 logger.debug("Creating TableScan for parquet: {}", path);
                 StructType schema = inferParquetSchema(path);
                 return new TableScan(path, TableScan.TableFormat.PARQUET, schema);
+            }
+
+            // Handle delta lake tables via the DuckDB delta extension. Spark exposes
+            // time travel through the data source options "versionAsOf" (long) and
+            // "timestampAsOf" (ISO-8601 string); at most one may be set.
+            if ("delta".equals(format)) {
+                String path = extractFirstPath(dataSource);
+                if (path == null) {
+                    throw new PlanConversionException("No path specified for delta read");
+                }
+
+                Map<String, String> options = dataSource.getOptionsMap();
+                DeltaLakeReader reader = new DeltaLakeReader(path);
+
+                String versionAsOf = options.get("versionAsOf");
+                String timestampAsOf = options.get("timestampAsOf");
+                if (versionAsOf != null && !versionAsOf.isEmpty()
+                    && timestampAsOf != null && !timestampAsOf.isEmpty()) {
+                    throw new PlanConversionException(
+                        "Cannot specify both versionAsOf and timestampAsOf for delta read");
+                }
+                if (versionAsOf != null && !versionAsOf.isEmpty()) {
+                    try {
+                        reader.atVersion(Long.parseLong(versionAsOf.trim()));
+                    } catch (NumberFormatException e) {
+                        throw new PlanConversionException(
+                            "versionAsOf must be a non-negative integer, got: " + versionAsOf, e);
+                    }
+                } else if (timestampAsOf != null && !timestampAsOf.isEmpty()) {
+                    reader.atTimestamp(timestampAsOf);
+                }
+
+                // TODO(phase-1 task #20): infer schema via DESCRIBE delta_scan(...)
+                logger.debug("Creating TableScan for delta: {}", reader);
+                return reader.toTableScan();
             }
 
             // Add support for other formats as needed
