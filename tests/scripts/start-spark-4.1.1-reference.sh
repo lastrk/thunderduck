@@ -16,7 +16,7 @@ SPARK_BROADCAST_THRESHOLD="${SPARK_BROADCAST_THRESHOLD:--1}"
 # Maven coordinates to pull at startup. Defaults to delta-spark so the reference
 # server can read/write Delta Lake tables in differential tests. Override (or set
 # to empty) to skip extra packages.
-SPARK_EXTRA_PACKAGES="${SPARK_EXTRA_PACKAGES:-io.delta:delta-spark_2.13:4.0.0}"
+SPARK_EXTRA_PACKAGES="${SPARK_EXTRA_PACKAGES:-io.delta:delta-spark_2.13:4.2.0}"
 
 # Colors for output
 RED='\033[0;31m'
