@@ -298,6 +298,102 @@ class TestTPCHDifferential:
             epsilon=0.01
         )
 
+    def test_q07_dataframe_withcolumn_pattern(self, spark_reference, spark_thunderduck):
+        """Q7 using .withColumn() before .groupBy(F.col('n1.n_name')) — benchmark pattern.
+
+        The existing test_q07_dataframe uses .select() which renames n1/n2 columns before
+        groupBy, hiding the table-qualified references. The benchmark uses .withColumn() and
+        then groupBy(F.col('n1.n_name').alias('supp_nation')), keeping n1/n2 references
+        visible in the GROUP BY. This pattern requires the join chain to stay flat all the
+        way through the Aggregate → Project(withColumn) → Filter → Join tree.
+        """
+        def build_q07(session):
+            nations = session.table("nation").filter(
+                F.col("n_name").isin("FRANCE", "GERMANY")
+            )
+            n1 = nations.alias("n1")
+            n2 = nations.alias("n2")
+            supplier = session.table("supplier")
+            customer = session.table("customer")
+
+            return (
+                supplier
+                .join(n1, supplier["s_nationkey"] == F.col("n1.n_nationkey"))
+                .join(session.table("lineitem"), supplier["s_suppkey"] == F.col("l_suppkey"))
+                .filter(
+                    (F.col("l_shipdate") >= F.lit("1995-01-01")) &
+                    (F.col("l_shipdate") <= F.lit("1996-12-31"))
+                )
+                .join(session.table("orders"), F.col("l_orderkey") == F.col("o_orderkey"))
+                .join(customer, F.col("o_custkey") == F.col("c_custkey"))
+                .join(n2, customer["c_nationkey"] == F.col("n2.n_nationkey"))
+                .filter(
+                    ((F.col("n1.n_name") == "FRANCE") & (F.col("n2.n_name") == "GERMANY")) |
+                    ((F.col("n1.n_name") == "GERMANY") & (F.col("n2.n_name") == "FRANCE"))
+                )
+                .withColumn("l_year", F.year("l_shipdate"))
+                .withColumn("volume", F.col("l_extendedprice") * (1 - F.col("l_discount")))
+                .groupBy(
+                    F.col("n1.n_name").alias("supp_nation"),
+                    F.col("n2.n_name").alias("cust_nation"),
+                    "l_year"
+                )
+                .agg(F.sum("volume").alias("revenue"))
+                .orderBy("supp_nation", "cust_nation", "l_year")
+            )
+
+        assert_dataframes_equal(
+            build_q07(spark_reference), build_q07(spark_thunderduck),
+            query_name="TPC-H Q7 DataFrame (withColumn pattern)",
+            ignore_nullable=True,
+            epsilon=0.01
+        )
+
+    def test_q08_dataframe_withcolumn_pattern(self, spark_reference, spark_thunderduck):
+        """Q8 using .withColumn() before .groupBy() — benchmark pattern.
+
+        The existing test_q08_dataframe uses .select() to project o_year, volume, nation
+        before groupBy, so all references are simple column names. The benchmark uses
+        .withColumn() then groupBy('o_year'), with aggregate expressions still referencing
+        F.col('n2.n_name') and F.col('volume'). This also uses america as a Filter node
+        in the middle of the join chain (n1.n_regionkey == america.r_regionkey).
+        """
+        def build_q08(session):
+            america = session.table("region").filter(F.col("r_name") == "AMERICA")
+            supplier = session.table("supplier")
+            customer = session.table("customer")
+
+            return (
+                session.table("part")
+                .filter(F.col("p_type") == "ECONOMY ANODIZED STEEL")
+                .join(session.table("lineitem"), F.col("p_partkey") == F.col("l_partkey"))
+                .join(supplier, F.col("l_suppkey") == F.col("s_suppkey"))
+                .join(session.table("orders"), F.col("l_orderkey") == F.col("o_orderkey"))
+                .filter(
+                    (F.col("o_orderdate") >= F.lit("1995-01-01")) &
+                    (F.col("o_orderdate") <= F.lit("1996-12-31"))
+                )
+                .join(customer, F.col("o_custkey") == F.col("c_custkey"))
+                .join(session.table("nation").alias("n1"), customer["c_nationkey"] == F.col("n1.n_nationkey"))
+                .join(america, F.col("n1.n_regionkey") == america["r_regionkey"])
+                .join(session.table("nation").alias("n2"), supplier["s_nationkey"] == F.col("n2.n_nationkey"))
+                .withColumn("o_year", F.year("o_orderdate"))
+                .withColumn("volume", F.col("l_extendedprice") * (1 - F.col("l_discount")))
+                .groupBy("o_year")
+                .agg(
+                    (F.sum(F.when(F.col("n2.n_name") == "BRAZIL", F.col("volume")).otherwise(0)) /
+                     F.sum("volume")).alias("mkt_share")
+                )
+                .orderBy("o_year")
+            )
+
+        assert_dataframes_equal(
+            build_q08(spark_reference), build_q08(spark_thunderduck),
+            query_name="TPC-H Q8 DataFrame (withColumn pattern)",
+            ignore_nullable=True,
+            epsilon=0.01
+        )
+
     # =========================================================================
     # Query 9: Product Type Profit Measure
     # =========================================================================
