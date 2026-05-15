@@ -95,27 +95,36 @@ public final class TableScan extends LogicalPlan {
     @Override
     public String toSQL(SQLGenerator generator) {
         Objects.requireNonNull(generator, "generator must not be null");
+        return "SELECT * FROM " + tableExprSQL();
+    }
 
+    /**
+     * Returns the inner table function expression (no {@code SELECT * FROM} prefix),
+     * e.g. {@code read_parquet('path')} or {@code delta_scan('path', version => 42)}.
+     * Single source of truth for the three call sites that need it: this class's
+     * {@link #toSQL}, {@code SQLGenerator.visitTableScan}, and
+     * {@code SQLGenerator.getDirectlyAliasableSource}. Keeping them in lockstep
+     * is what prevents the "options dropped in one path but not the other" class
+     * of bug documented in CLAUDE.md as the dual SQL generation paths gotcha.
+     */
+    public String tableExprSQL() {
         return switch (format) {
-            case TABLE -> "SELECT * FROM %s".formatted(
-                com.thunderduck.generator.SQLQuoting.quoteIdentifier(source));
-            case PARQUET -> "SELECT * FROM read_parquet(%s)".formatted(
-                com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
-            case DELTA -> deltaScanSQL();
-            case ICEBERG -> "SELECT * FROM iceberg_scan(%s)".formatted(
-                com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
+            case TABLE -> com.thunderduck.generator.SQLQuoting.quoteIdentifier(source);
+            case PARQUET -> "read_parquet(" + com.thunderduck.generator.SQLQuoting.quoteFilePath(source) + ")";
+            case DELTA -> deltaScanExpr(source, options);
+            case ICEBERG -> "iceberg_scan(" + com.thunderduck.generator.SQLQuoting.quoteFilePath(source) + ")";
         };
     }
 
     /**
-     * Builds the {@code SELECT * FROM delta_scan(...)} expression, honoring optional
-     * time-travel parameters from the options map: {@code version} (numeric, emitted
-     * unquoted) and {@code timestamp} (string literal, quote-escaped). At most one is
-     * applied — if both are set, version wins (mirrors DeltaLakeReader's mutex
-     * already enforced at construction time).
+     * Builds the {@code delta_scan(...)} expression (no {@code SELECT * FROM} prefix),
+     * honoring optional time-travel parameters from the options map:
+     * {@code version} (numeric, emitted unquoted) and {@code timestamp} (string literal,
+     * quote-escaped). At most one is applied — if both are set, version wins (mirrors
+     * DeltaLakeReader's mutex already enforced at construction time).
      */
-    private String deltaScanSQL() {
-        StringBuilder sql = new StringBuilder("SELECT * FROM delta_scan(");
+    public static String deltaScanExpr(String source, Map<String, String> options) {
+        StringBuilder sql = new StringBuilder("delta_scan(");
         sql.append(com.thunderduck.generator.SQLQuoting.quoteFilePath(source));
         String version = options.get("version");
         String timestamp = options.get("timestamp");
