@@ -17,15 +17,15 @@
         <maven.compiler.release>21</maven.compiler.release>
 
         <!-- Dependency versions -->
-        <!-- Matches the ext4 release's v1.5.1 extension binaries -->
-        <duckdb.version>1.5.1.0</duckdb.version>
+        <!-- Matches the ext5 release's v1.5.2 extension binaries -->
+        <duckdb.version>1.5.2.0</duckdb.version>
 
-        <!-- Extension binary release (downloaded anonymously from public GitHub Releases).
-             The ext4 release bundles binaries for multiple DuckDB versions; the
+        <!-- Extension binary release (downloaded from public GitHub Releases).
+             The ext5 release bundles binaries for DuckDB v1.4.4, v1.5.0, v1.5.1, and v1.5.2; the
              extension.duckdb.version property selects which set is downloaded. -->
         <extension.repo>lastrk/thunderduck-duckdb-extension</extension.repo>
-        <extension.tag>ext4</extension.tag>
-        <extension.duckdb.version>v1.5.1</extension.duckdb.version>
+        <extension.tag>ext5</extension.tag>
+        <extension.duckdb.version>v1.5.2</extension.duckdb.version>
         <extension.name>thdck_spark_funcs</extension.name>
         <extension.base.url>https://github.com/${extension.repo}/releases/download/${extension.tag}</extension.base.url>
         <arrow.version>18.3.0</arrow.version>
