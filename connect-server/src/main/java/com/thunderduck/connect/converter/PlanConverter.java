@@ -1,5 +1,6 @@
 package com.thunderduck.connect.converter;
 
+import com.thunderduck.connect.session.DeltaAttachManager;
 import com.thunderduck.logical.LogicalPlan;
 import com.thunderduck.expression.Expression;
 import com.thunderduck.schema.SchemaInferrer;
@@ -53,9 +54,25 @@ public class PlanConverter {
      * @param viewSchemas cached schemas from temp view creation (keyed by view name)
      */
     public PlanConverter(Connection connection, Map<String, StructType> viewSchemas) {
+        this(connection, viewSchemas, null);
+    }
+
+    /**
+     * Creates a PlanConverter with schema inference, view schema cache, and delta
+     * ATTACH manager. The manager is required for Spark Delta time-travel reads
+     * ({@code versionAsOf} / {@code timestampAsOf}) and may be null when the caller
+     * doesn't need them (e.g. unit tests not exercising delta).
+     *
+     * @param connection the DuckDB connection for schema inference (nullable)
+     * @param viewSchemas cached schemas from temp view creation (keyed by view name)
+     * @param deltaAttachManager per-session delta ATTACH manager (nullable)
+     */
+    public PlanConverter(Connection connection, Map<String, StructType> viewSchemas,
+                         DeltaAttachManager deltaAttachManager) {
         this.expressionConverter = new ExpressionConverter();
         SchemaInferrer schemaInferrer = connection != null ? new SchemaInferrer(connection) : null;
-        this.relationConverter = new RelationConverter(expressionConverter, schemaInferrer, viewSchemas);
+        this.relationConverter = new RelationConverter(
+            expressionConverter, schemaInferrer, viewSchemas, deltaAttachManager);
     }
 
     /**

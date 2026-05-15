@@ -44,12 +44,13 @@ public class RelationConverter {
     private final ExpressionConverter expressionConverter;
     private final SchemaInferrer schemaInferrer;
     private final Map<String, StructType> viewSchemas;
+    private final com.thunderduck.connect.session.DeltaAttachManager deltaAttachManager;
 
     /**
      * Creates a RelationConverter without schema inference capability.
      */
     public RelationConverter(ExpressionConverter expressionConverter) {
-        this(expressionConverter, null, Collections.emptyMap());
+        this(expressionConverter, null, Collections.emptyMap(), null);
     }
 
     /**
@@ -59,7 +60,7 @@ public class RelationConverter {
      * @param schemaInferrer the schema inferrer (nullable)
      */
     public RelationConverter(ExpressionConverter expressionConverter, SchemaInferrer schemaInferrer) {
-        this(expressionConverter, schemaInferrer, Collections.emptyMap());
+        this(expressionConverter, schemaInferrer, Collections.emptyMap(), null);
     }
 
     /**
@@ -71,9 +72,27 @@ public class RelationConverter {
      */
     public RelationConverter(ExpressionConverter expressionConverter, SchemaInferrer schemaInferrer,
                              Map<String, StructType> viewSchemas) {
+        this(expressionConverter, schemaInferrer, viewSchemas, null);
+    }
+
+    /**
+     * Creates a RelationConverter with schema inference, view schemas, and a delta
+     * ATTACH manager. The manager is required for Spark Delta time-travel reads
+     * ({@code versionAsOf} / {@code timestampAsOf} options) — non-time-travel delta
+     * reads and all non-delta reads ignore it and work fine with a null manager.
+     *
+     * @param expressionConverter the expression converter
+     * @param schemaInferrer the schema inferrer (nullable)
+     * @param viewSchemas cached schemas from temp view creation (keyed by view name)
+     * @param deltaAttachManager per-session delta ATTACH manager (nullable)
+     */
+    public RelationConverter(ExpressionConverter expressionConverter, SchemaInferrer schemaInferrer,
+                             Map<String, StructType> viewSchemas,
+                             com.thunderduck.connect.session.DeltaAttachManager deltaAttachManager) {
         this.expressionConverter = expressionConverter;
         this.schemaInferrer = schemaInferrer;
         this.viewSchemas = viewSchemas != null ? viewSchemas : Collections.emptyMap();
+        this.deltaAttachManager = deltaAttachManager;
     }
 
     /**
@@ -246,6 +265,50 @@ public class RelationConverter {
                     }
                 } else if (timestampAsOf != null && !timestampAsOf.isEmpty()) {
                     reader.atTimestamp(timestampAsOf);
+                }
+
+                // Time-travel reads (versionAsOf / timestampAsOf) need the ATTACH path
+                // because the bundled duckdb_delta extension does not honor `version` /
+                // `timestamp` named params on delta_scan. Non-time-travel reads keep the
+                // simpler delta_scan('path') form.
+                //
+                // timestampAsOf: the current snapshot (lastrk/duckdb-delta@c58868e) accepts
+                // `(TYPE DELTA, TIMESTAMP '...')` syntactically but silently ignores it —
+                // SELECT against the attached table returns the latest snapshot regardless.
+                // Rather than return silently-wrong results, refuse the request until a
+                // newer snapshot wires it through (delta-kernel-rs supports it; the
+                // extension's ATTACH binder doesn't yet thread the option down).
+                if (timestampAsOf != null && !timestampAsOf.isEmpty()) {
+                    throw new PlanConversionException(
+                        "timestampAsOf is not yet honored by the bundled duckdb_delta snapshot "
+                        + "(c58868e) — the option is silently dropped, returning the latest "
+                        + "snapshot instead. Use versionAsOf for now, or wait for a newer "
+                        + "snapshot release.");
+                }
+                boolean hasTimeTravel =
+                    (versionAsOf != null && !versionAsOf.isEmpty());
+                if (hasTimeTravel) {
+                    if (deltaAttachManager == null) {
+                        throw new PlanConversionException(
+                            "Delta time travel requires a session-scoped DeltaAttachManager, "
+                            + "but none was provided to RelationConverter. This is a wiring bug.");
+                    }
+                    try {
+                        String alias = deltaAttachManager.attachAndGetAlias(
+                            path,
+                            reader.version(),
+                            reader.timestamp());
+                        String tableRef = com.thunderduck.connect.session.DeltaAttachManager
+                            .tableRef(alias);
+                        StructType schema = inferAttachedDeltaSchema(tableRef);
+                        logger.debug("Creating TableScan for delta time-travel: alias={}, tableRef={}",
+                            alias, tableRef);
+                        return new TableScan(tableRef, TableScan.TableFormat.TABLE, schema);
+                    } catch (java.sql.SQLException e) {
+                        throw new PlanConversionException(
+                            "Failed to ATTACH delta table at " + path + " (version=" + versionAsOf
+                            + ", timestamp=" + timestampAsOf + "): " + e.getMessage(), e);
+                    }
                 }
 
                 StructType schema = inferDeltaSchema(reader);
@@ -2466,6 +2529,36 @@ public class RelationConverter {
         } catch (Exception e) {
             logger.warn("Failed to infer schema for delta {}: {}",
                 reader.tablePath(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Infers the schema of a delta table that's already been ATTACHed (via
+     * {@link com.thunderduck.connect.session.DeltaAttachManager}) — used by the
+     * time-travel read path. Caller passes the fully-qualified table reference
+     * produced by {@code DeltaAttachManager.tableRef(alias)}. Same nullability
+     * convention as {@link #inferDeltaSchema}: forces all fields nullable to
+     * match Spark's read-time behavior.
+     *
+     * @param tableRef e.g. {@code thdck_delta_a1b2c3d4.main.thdck_delta_a1b2c3d4}
+     * @return inferred schema, or null if schema inference is unavailable
+     */
+    private StructType inferAttachedDeltaSchema(String tableRef) {
+        if (schemaInferrer == null) {
+            logger.debug("Schema inferrer not available, returning null schema for attached delta: {}",
+                tableRef);
+            return null;
+        }
+
+        try {
+            StructType schema = schemaInferrer.inferSchema("SELECT * FROM " + tableRef);
+            schema = schema.withAllNullable();
+            logger.debug("Inferred schema for attached delta {}: {}", tableRef, schema);
+            return schema;
+        } catch (Exception e) {
+            logger.warn("Failed to infer schema for attached delta {}: {}",
+                tableRef, e.getMessage());
             return null;
         }
     }

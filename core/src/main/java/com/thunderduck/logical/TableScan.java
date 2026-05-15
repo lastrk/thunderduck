@@ -109,7 +109,10 @@ public final class TableScan extends LogicalPlan {
      */
     public String tableExprSQL() {
         return switch (format) {
-            case TABLE -> com.thunderduck.generator.SQLQuoting.quoteIdentifier(source);
+            // quoteDottedIdentifier handles both plain names ("users" → "\"users\"")
+            // and catalog.schema.table refs ("d.main.d" → "\"d\".\"main\".\"d\"")
+            // — the latter is used by the Delta time-travel ATTACH path.
+            case TABLE -> com.thunderduck.generator.SQLQuoting.quoteDottedIdentifier(source);
             case PARQUET -> "read_parquet(" + com.thunderduck.generator.SQLQuoting.quoteFilePath(source) + ")";
             case DELTA -> deltaScanExpr(source, options);
             case ICEBERG -> "iceberg_scan(" + com.thunderduck.generator.SQLQuoting.quoteFilePath(source) + ")";

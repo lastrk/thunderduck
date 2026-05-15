@@ -31,14 +31,6 @@ except ImportError as exc:  # pragma: no cover
     pytest.skip(f"deltalake not installed: {exc}", allow_module_level=True)
 
 
-_TIME_TRAVEL_SKIP_REASON = (
-    "duckdb-delta exposes time travel via ATTACH '...' (TYPE DELTA, VERSION N) "
-    "— not as `delta_scan('path', version => N)`. Phase 1's SQL generator "
-    "emits the latter, which the bundled binary rejects with 'Invalid named "
-    "parameter \"version\" for function delta_scan'. Wiring the ATTACH path "
-    "needs a multi-statement strategy (ATTACH → SELECT → DETACH with alias "
-    "lifecycle) — tracked as a Phase 1 follow-up, out of scope for Phase 2."
-)
 
 
 # ----- fixtures --------------------------------------------------------------
@@ -138,10 +130,17 @@ def struct_delta_path(tmp_path_factory):
 
 
 def _ms_to_iso(ts_ms: int) -> str:
-    """Convert ms-since-epoch to an ISO-8601 UTC string Delta accepts."""
+    """Convert ms-since-epoch to an ISO-8601 UTC string Delta accepts.
+
+    Includes millisecond precision so the resulting timestamp isn't earlier
+    than the original commit time after rounding. Whole-second truncation
+    triggers DELTA_TIMESTAMP_EARLIER_THAN_AVAILABLE on the reference side.
+    """
     import datetime
-    return datetime.datetime.fromtimestamp(ts_ms / 1000.0, tz=datetime.timezone.utc) \
-        .strftime("%Y-%m-%dT%H:%M:%SZ")
+    dt = datetime.datetime.fromtimestamp(ts_ms / 1000.0, tz=datetime.timezone.utc)
+    # isoformat with timespec='milliseconds' yields '...T17:30:07.878+00:00';
+    # swap the offset for 'Z' to match Spark's preferred form.
+    return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
 @pytest.mark.differential
@@ -170,7 +169,6 @@ class TestDeltaRead_Differential:
         )
 
     @pytest.mark.timeout(60)
-    @pytest.mark.skip(reason=_TIME_TRAVEL_SKIP_REASON)
     def test_time_travel_by_version(self, versioned_delta, spark_reference, spark_thunderduck):
         """versionAsOf=0 returns only the first 2 rows; versionAsOf=2 returns all 6."""
         path = versioned_delta["path"]
@@ -183,7 +181,14 @@ class TestDeltaRead_Differential:
             )
 
     @pytest.mark.timeout(60)
-    @pytest.mark.skip(reason=_TIME_TRAVEL_SKIP_REASON)
+    @pytest.mark.skip(reason=(
+        "Bundled duckdb_delta snapshot (lastrk/duckdb-delta@c58868e) accepts "
+        "ATTACH ... (TYPE DELTA, TIMESTAMP '...') syntactically but silently "
+        "drops the TIMESTAMP option — SELECT returns the latest snapshot. "
+        "RelationConverter now throws PlanConversionException for timestampAsOf "
+        "rather than return wrong results; re-enable this test when a newer "
+        "snapshot wires TIMESTAMP through delta-kernel-rs."
+    ))
     def test_time_travel_by_timestamp(self, versioned_delta, spark_reference, spark_thunderduck):
         """timestampAsOf for each commit returns the same rows as versionAsOf for that version."""
         path = versioned_delta["path"]

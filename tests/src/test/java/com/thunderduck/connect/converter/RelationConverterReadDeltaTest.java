@@ -80,26 +80,22 @@ public class RelationConverterReadDeltaTest extends TestBase {
     class TimeTravel {
 
         @Test
-        @DisplayName("TC-READ-DELTA-003: versionAsOf flows into TableScan options as 'version'")
-        void testVersionAsOfFlow() {
-            LogicalPlan plan = converter.convert(
-                deltaRead("s3://bkt/tbl", java.util.Map.of("versionAsOf", "42")));
-
-            TableScan scan = (TableScan) plan;
-            assertThat(scan.options()).containsEntry("version", "42");
-            assertThat(scan.options()).doesNotContainKey("timestamp");
+        @DisplayName("TC-READ-DELTA-003: versionAsOf without a DeltaAttachManager raises a wiring-bug error")
+        void testVersionAsOfWithoutManagerThrows() {
+            assertThatThrownBy(() -> converter.convert(
+                deltaRead("s3://bkt/tbl", java.util.Map.of("versionAsOf", "42"))))
+                .isInstanceOf(PlanConversionException.class)
+                .hasMessageContaining("Delta time travel requires a session-scoped DeltaAttachManager");
         }
 
         @Test
-        @DisplayName("TC-READ-DELTA-004: timestampAsOf flows into TableScan options as 'timestamp'")
-        void testTimestampAsOfFlow() {
-            LogicalPlan plan = converter.convert(
+        @DisplayName("TC-READ-DELTA-004: timestampAsOf is rejected until a newer duckdb_delta snapshot honors it")
+        void testTimestampAsOfThrows() {
+            assertThatThrownBy(() -> converter.convert(
                 deltaRead("s3://bkt/tbl",
-                    java.util.Map.of("timestampAsOf", "2026-01-15T10:00:00Z")));
-
-            TableScan scan = (TableScan) plan;
-            assertThat(scan.options()).containsEntry("timestamp", "2026-01-15T10:00:00Z");
-            assertThat(scan.options()).doesNotContainKey("version");
+                    java.util.Map.of("timestampAsOf", "2026-01-15T10:00:00Z"))))
+                .isInstanceOf(PlanConversionException.class)
+                .hasMessageContaining("timestampAsOf is not yet honored by the bundled duckdb_delta snapshot");
         }
 
         @Test
