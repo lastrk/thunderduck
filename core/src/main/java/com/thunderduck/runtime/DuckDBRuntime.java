@@ -60,6 +60,13 @@ public class DuckDBRuntime implements AutoCloseable {
     private final DuckDBConnection connection;
     private final HardwareProfile hardware;
     private volatile boolean closed = false;
+    /**
+     * True once the bundled {@code duckdb_delta} extension has been loaded from
+     * classpath resources. Used by {@link #loadCommunityExtensions} to skip a
+     * second {@code LOAD 'delta'} from the public community-extensions repo,
+     * which would conflict with the bundled binary already registered.
+     */
+    private boolean bundledDeltaLoaded = false;
 
     /**
      * Private constructor - use create() factory method.
@@ -285,12 +292,31 @@ public class DuckDBRuntime implements AutoCloseable {
     }
 
     /**
+     * Returns whether the bundled {@code duckdb_delta} extension was loaded
+     * successfully on startup. Package-private for tests.
+     */
+    boolean isBundledDeltaLoaded() {
+        return bundledDeltaLoaded;
+    }
+
+    /**
      * Load bundled extensions from classpath resources.
      *
      * <p>This method queries the DuckDB platform (e.g., "linux_amd64") and attempts
-     * to load the thdck_spark_funcs extension if bundled for this platform.
+     * to load two bundled extensions for that platform:
+     * <ol>
+     *   <li>{@code thdck_spark_funcs} — Spark-precision numerical functions. The
+     *       return value reflects whether this one loaded (used by SparkCompatMode
+     *       to gate strict-mode behavior).</li>
+     *   <li>{@code duckdb_delta} — our build of duckdb/duckdb-delta from upstream
+     *       main. Loaded independently of the return value; a side-effect-only
+     *       flag ({@link #bundledDeltaLoaded}) tells {@link #loadCommunityExtensions}
+     *       to skip a conflicting community {@code LOAD 'delta'}.</li>
+     * </ol>
      *
-     * @return true if extension was loaded successfully, false otherwise
+     * @return true if thdck_spark_funcs was loaded successfully, false otherwise.
+     *         (The delta load is intentionally NOT folded into the return value
+     *         so existing SparkCompatMode semantics don't change.)
      */
     private boolean loadBundledExtensions() {
         try {
@@ -307,8 +333,16 @@ public class DuckDBRuntime implements AutoCloseable {
 
             logger.debug("Detected platform: {}", platform);
 
-            // Try to load thdck_spark_funcs extension
-            return loadExtensionResource(platform, "thdck_spark_funcs");
+            boolean sparkFuncsLoaded = loadExtensionResource(platform, "thdck_spark_funcs");
+
+            // Try to load the bundled delta extension. Absence is non-fatal — falls
+            // through to the community delta via THUNDERDUCK_EXTENSIONS env var.
+            bundledDeltaLoaded = loadExtensionResource(platform, "duckdb_delta");
+            if (bundledDeltaLoaded) {
+                logger.info("Bundled duckdb_delta extension loaded for platform {}", platform);
+            }
+
+            return sparkFuncsLoaded;
         } catch (SQLException e) {
             logger.warn("Failed to load bundled extensions: {}", e.getMessage());
             return false;
@@ -333,6 +367,14 @@ public class DuckDBRuntime implements AutoCloseable {
         for (String ext : extEnv.split(",")) {
             String name = ext.strip();
             if (name.isEmpty()) continue;
+            // Skip community 'delta' if the bundled duckdb_delta is already loaded.
+            // Both register the same `delta_scan` function — a second LOAD with a
+            // different binary would error out, and even a successful second load
+            // would mask which version's behavior is in effect.
+            if ("delta".equalsIgnoreCase(name) && bundledDeltaLoaded) {
+                logger.debug("Skipping community 'delta' LOAD — bundled duckdb_delta is active");
+                continue;
+            }
             try (Statement stmt = connection.createStatement()) {
                 stmt.execute("LOAD '" + name + "'");
                 logger.info("Community extension '{}' loaded", name);
