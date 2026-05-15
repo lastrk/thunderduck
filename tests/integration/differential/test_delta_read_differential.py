@@ -160,6 +160,13 @@ class TestDeltaRead_Differential:
         )
 
     @pytest.mark.timeout(60)
+    @pytest.mark.skip(reason=(
+        "Community delta v0.4.0 binary does not implement version/timestamp named "
+        "params on delta_scan (verified: only binary_as_string, hive_partitioning, "
+        "pushdown_filters, etc. are accepted). Time travel landed in upstream main "
+        "after v0.4.0; enabling this test requires Phase 2 (vendor + build upstream "
+        "main) of the delta integration roadmap."
+    ))
     def test_time_travel_by_version(self, versioned_delta, spark_reference, spark_thunderduck):
         """versionAsOf=0 returns only the first 2 rows; versionAsOf=2 returns all 6."""
         path = versioned_delta["path"]
@@ -172,6 +179,10 @@ class TestDeltaRead_Differential:
             )
 
     @pytest.mark.timeout(60)
+    @pytest.mark.skip(reason=(
+        "Same Phase 2 blocker as test_time_travel_by_version — community delta v0.4.0 "
+        "rejects the 'timestamp' named param on delta_scan."
+    ))
     def test_time_travel_by_timestamp(self, versioned_delta, spark_reference, spark_thunderduck):
         """timestampAsOf for each commit returns the same rows as versionAsOf for that version."""
         path = versioned_delta["path"]
