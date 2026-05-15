@@ -1,5 +1,27 @@
 # syntax=docker/dockerfile:1.7
 # ============================================================
+# Stage 0: Build the connect-server JAR with the build-extension profile
+#
+# The build-extension Maven profile (pom.xml) downloads the thdck_spark_funcs
+# ext4 binaries for linux_{amd64,arm64} + osx_{amd64,arm64} into
+# core/src/main/resources/extensions/{platform}/ so they end up as
+# classpath resources in the shaded JAR. DuckDBRuntime.loadBundledExtensions()
+# extracts and LOADs them at session start when THUNDERDUCK_COMPAT_MODE
+# is strict or auto.
+#
+# --platform=$BUILDPLATFORM runs the Maven build on the native host CPU
+# (never QEMU). The output JAR is portable across runtime arches; the
+# 4-platform extension binaries are all baked in and selected at runtime
+# via PRAGMA platform.
+# ============================================================
+FROM --platform=$BUILDPLATFORM maven:3.9-eclipse-temurin-21 AS builder
+
+WORKDIR /build
+COPY . .
+RUN --mount=type=cache,target=/root/.m2 \
+    mvn -B -DskipTests -Pbuild-extension -pl connect-server -am package
+
+# ============================================================
 # Stage 1: Pre-download DuckDB community extensions
 #
 # --platform=$BUILDPLATFORM ensures this stage always runs on the
@@ -44,19 +66,19 @@ RUN set -eux; \
 # ============================================================
 FROM 193814090748.dkr.ecr.us-east-1.amazonaws.com/services/java:jdk-21
 
-# Build arg: path to the shaded JAR (set by CI for each variant)
-ARG JAR_FILE=connect-server/target/thunderduck-connect-server-0.1.0-SNAPSHOT.jar
-
 # Create non-root user
 RUN groupadd -r -g 1001 thunderduck && \
     useradd -r -u 1001 -g thunderduck -d /opt/thunderduck -s /bin/bash thunderduck && \
     mkdir -p /opt/thunderduck
 
-# Copy pre-downloaded extensions from stage 1
+# Copy pre-downloaded community extensions from stage 1
 COPY --from=extensions-installer /opt/thunderduck/.duckdb /opt/thunderduck/.duckdb
 
-# Copy JAR and entrypoint
-COPY ${JAR_FILE} /opt/thunderduck/thunderduck.jar
+# Copy the shaded JAR built in stage 0 (contains ext4 thdck_spark_funcs
+# binaries as classpath resources under /extensions/{platform}/)
+COPY --from=builder \
+    /build/connect-server/target/thunderduck-connect-server-0.1.0-SNAPSHOT.jar \
+    /opt/thunderduck/thunderduck.jar
 COPY docker/entrypoint.sh /opt/thunderduck/entrypoint.sh
 RUN chmod +x /opt/thunderduck/entrypoint.sh && \
     chown -R thunderduck:thunderduck /opt/thunderduck
