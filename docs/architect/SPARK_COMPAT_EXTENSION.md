@@ -131,8 +131,8 @@ PLATFORM=osx_arm64 GEN=ninja make release
 The extension **must** be compiled against the exact same DuckDB version used by `duckdb_jdbc` in the Maven build. DuckDB enforces a strict version check at `LOAD` time.
 
 Current versions:
-- `duckdb_jdbc`: **1.4.4.0**
-- Extension DuckDB submodule: Must match the JDBC driver version (currently `v1.4.4`)
+- `duckdb_jdbc`: **1.5.2.0**
+- Extension DuckDB submodule: Must match the JDBC driver version (currently `v1.5.2`)
 
 ## Maven Integration
 
