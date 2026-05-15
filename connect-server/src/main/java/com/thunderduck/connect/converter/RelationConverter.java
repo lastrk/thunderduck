@@ -198,8 +198,12 @@ public class RelationConverter {
             Read.DataSource dataSource = read.getDataSource();
             String format = dataSource.getFormat();
 
-            // Handle parquet files
-            if ("parquet".equals(format) || format == null || format.isEmpty()) {
+            // Handle parquet files. Spark normalizes format names case-insensitively
+            // (DataFrameReader.format(...) accepts "parquet", "Parquet", "PARQUET"),
+            // and the Connect proto preserves the user's casing. Match Spark's
+            // behavior so .format("PARQUET") doesn't surface as "Unsupported data
+            // source format: PARQUET".
+            if ("parquet".equalsIgnoreCase(format) || format == null || format.isEmpty()) {
                 Map<String, String> options = dataSource.getOptionsMap();
 
                 // Get the path from options or paths list (PySpark uses various methods)
