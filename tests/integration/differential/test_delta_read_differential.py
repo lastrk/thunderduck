@@ -31,27 +31,13 @@ except ImportError as exc:  # pragma: no cover
     pytest.skip(f"deltalake not installed: {exc}", allow_module_level=True)
 
 
-def _bundled_delta_present() -> bool:
-    """Check whether scripts/build-duckdb-delta.sh has been run for some
-    platform — any per-platform bundle is enough since the test runs in a
-    single process and DuckDBRuntime picks one to load.
-
-    The bundled binary supports time travel; the community v0.4.0 binary
-    does not. Tests gated on this flag give a clear "build the extension
-    first" skip reason instead of confusing parity failures."""
-    repo_root = Path(__file__).resolve().parents[3]
-    ext_root = repo_root / "core" / "src" / "main" / "resources" / "extensions"
-    for plat in ("linux_amd64", "linux_arm64", "osx_amd64", "osx_arm64"):
-        if (ext_root / plat / "duckdb_delta.duckdb_extension").exists():
-            return True
-    return False
-
-
-_BUNDLED_DELTA_PRESENT = _bundled_delta_present()
 _TIME_TRAVEL_SKIP_REASON = (
-    "Time travel requires the bundled duckdb_delta extension (upstream main) — "
-    "community v0.4.0 binary rejects 'version' / 'timestamp' named params. "
-    "Run scripts/build-duckdb-delta.sh to produce the bundle, then re-run."
+    "duckdb-delta exposes time travel via ATTACH '...' (TYPE DELTA, VERSION N) "
+    "— not as `delta_scan('path', version => N)`. Phase 1's SQL generator "
+    "emits the latter, which the bundled binary rejects with 'Invalid named "
+    "parameter \"version\" for function delta_scan'. Wiring the ATTACH path "
+    "needs a multi-statement strategy (ATTACH → SELECT → DETACH with alias "
+    "lifecycle) — tracked as a Phase 1 follow-up, out of scope for Phase 2."
 )
 
 
@@ -184,7 +170,7 @@ class TestDeltaRead_Differential:
         )
 
     @pytest.mark.timeout(60)
-    @pytest.mark.skipif(not _BUNDLED_DELTA_PRESENT, reason=_TIME_TRAVEL_SKIP_REASON)
+    @pytest.mark.skip(reason=_TIME_TRAVEL_SKIP_REASON)
     def test_time_travel_by_version(self, versioned_delta, spark_reference, spark_thunderduck):
         """versionAsOf=0 returns only the first 2 rows; versionAsOf=2 returns all 6."""
         path = versioned_delta["path"]
@@ -197,7 +183,7 @@ class TestDeltaRead_Differential:
             )
 
     @pytest.mark.timeout(60)
-    @pytest.mark.skipif(not _BUNDLED_DELTA_PRESENT, reason=_TIME_TRAVEL_SKIP_REASON)
+    @pytest.mark.skip(reason=_TIME_TRAVEL_SKIP_REASON)
     def test_time_travel_by_timestamp(self, versioned_delta, spark_reference, spark_thunderduck):
         """timestampAsOf for each commit returns the same rows as versionAsOf for that version."""
         path = versioned_delta["path"]

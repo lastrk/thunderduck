@@ -373,30 +373,32 @@
                                         <echo message="Downloading delta extension binaries from ${delta.extension.base.url}"/>
 
                                         <!-- DuckDB Delta extension — same 4 platforms, downloaded from
-                                             lastrk/duckdb-delta snapshot release, renamed on disk to
-                                             duckdb_delta.duckdb_extension so DuckDBRuntime's
-                                             loadExtensionResource(platform, "duckdb_delta") finds it. -->
+                                             lastrk/duckdb-delta snapshot release. The on-disk filename
+                                             must remain `delta.duckdb_extension` because DuckDB derives
+                                             the expected LOAD entrypoint function name from the filename
+                                             stem (looks for `delta_duckdb_cpp_init`). Renaming to anything
+                                             else breaks LOAD with an entrypoint-not-found error. -->
 
                                         <get src="${delta.extension.base.url}/delta-linux_amd64.duckdb_extension"
-                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/duckdb_delta.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/delta.duckdb_extension"
                                              skipexisting="true"
                                              verbose="true"
                                              retries="3"/>
 
                                         <get src="${delta.extension.base.url}/delta-linux_arm64.duckdb_extension"
-                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64/duckdb_delta.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64/delta.duckdb_extension"
                                              skipexisting="true"
                                              verbose="true"
                                              retries="3"/>
 
                                         <get src="${delta.extension.base.url}/delta-osx_amd64.duckdb_extension"
-                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64/duckdb_delta.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64/delta.duckdb_extension"
                                              skipexisting="true"
                                              verbose="true"
                                              retries="3"/>
 
                                         <get src="${delta.extension.base.url}/delta-osx_arm64.duckdb_extension"
-                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64/duckdb_delta.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64/delta.duckdb_extension"
                                              skipexisting="true"
                                              verbose="true"
                                              retries="3"/>
@@ -406,7 +408,7 @@
                                                   property="extension.downloaded"/>
                                         <fail unless="extension.downloaded"
                                               message="Extension download failed. Verify network access and that release tag ${extension.tag} exists at ${extension.base.url}."/>
-                                        <available file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/duckdb_delta.duckdb_extension"
+                                        <available file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/delta.duckdb_extension"
                                                   property="delta.extension.downloaded"/>
                                         <fail unless="delta.extension.downloaded"
                                               message="Delta extension download failed. Verify network access and that release tag ${delta.extension.tag} exists at ${delta.extension.base.url}."/>

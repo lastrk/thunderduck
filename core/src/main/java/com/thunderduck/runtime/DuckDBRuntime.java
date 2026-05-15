@@ -335,11 +335,14 @@ public class DuckDBRuntime implements AutoCloseable {
 
             boolean sparkFuncsLoaded = loadExtensionResource(platform, "thdck_spark_funcs");
 
-            // Try to load the bundled delta extension. Absence is non-fatal — falls
-            // through to the community delta via THUNDERDUCK_EXTENSIONS env var.
-            bundledDeltaLoaded = loadExtensionResource(platform, "duckdb_delta");
+            // Try to load the bundled delta extension. The resource MUST be named
+            // `delta.duckdb_extension` because DuckDB derives the expected entrypoint
+            // function (`delta_duckdb_cpp_init`) from the filename stem — renaming
+            // the file breaks LOAD with an entrypoint-not-found error. Absence is
+            // non-fatal — falls through to the community delta via THUNDERDUCK_EXTENSIONS.
+            bundledDeltaLoaded = loadExtensionResource(platform, "delta");
             if (bundledDeltaLoaded) {
-                logger.info("Bundled duckdb_delta extension loaded for platform {}", platform);
+                logger.info("Bundled delta extension loaded for platform {}", platform);
             }
 
             return sparkFuncsLoaded;
