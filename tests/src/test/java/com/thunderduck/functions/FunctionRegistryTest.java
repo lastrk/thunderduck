@@ -717,4 +717,68 @@ public class FunctionRegistryTest extends TestBase {
             assertThat(metadata.get().resolveNullable(List.of())).isFalse();
         }
     }
+
+    // ==================== Pmod Translator Tests ====================
+
+    /**
+     * Pmod must emit overflow-safe SQL: only add {@code b} to {@code a % b} when the
+     * remainder is negative. The naive {@code ((a % b) + b) % b} pattern overflows
+     * INT64 when {@code a} is positive and {@code b} is near {@code Long.MaxValue}
+     * (mri-sandbox-data-jobs hits exactly this with {@code pmod(xxhash64(...), Long.MaxValue)}).
+     */
+    @Nested
+    @DisplayName("Pmod Translator")
+    class PmodTranslator {
+
+        @Test
+        @DisplayName("TC-FUNC-PMOD-001: pmod() emits overflow-safe CASE WHEN expression")
+        void testPmodEmitsCaseWhen() {
+            logStep("Translate Spark pmod(a, b) and verify CASE WHEN shape");
+
+            String result = FunctionRegistry.translate("pmod", "a", "b");
+
+            assertThat(result).isEqualTo(
+                "(CASE WHEN ((a) % (b)) < 0 THEN ((a) % (b)) + (b) ELSE ((a) % (b)) END)");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-PMOD-002: pmod() no longer emits the overflow-prone ((a%b)+b)%b form")
+        void testPmodNotNaiveForm() {
+            logStep("Verify the legacy ((a % b) + b) % b form is not emitted");
+
+            String result = FunctionRegistry.translate("pmod", "a", "b");
+
+            // The legacy form would compute (a%b) + b BEFORE applying mod, which
+            // overflows INT64 when (a%b) is positive and b is large. The fix is
+            // to never add b unless (a%b) is already negative.
+            assertThat(result).doesNotContain("% (b)) % (b)");
+            assertThat(result).contains("CASE WHEN");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-PMOD-003: pmod() handles compound argument expressions")
+        void testPmodCompoundArgs() {
+            logStep("pmod(xxhash64(id, 200), 9223372036854775807) — args contain operators");
+
+            String result = FunctionRegistry.translate(
+                "pmod", "xxhash64(id, 200)", "9223372036854775807");
+
+            // Each argument must be parenthesized so operator precedence is preserved
+            // when the SQL is later wrapped in a larger expression.
+            assertThat(result).contains("(xxhash64(id, 200)) % (9223372036854775807)");
+            assertThat(result).contains("+ (9223372036854775807)");
+            assertThat(result).startsWith("(CASE WHEN ");
+            assertThat(result).endsWith(" END)");
+        }
+
+        @Test
+        @DisplayName("TC-FUNC-PMOD-004: pmod() with fewer than 2 args throws")
+        void testPmodArityCheck() {
+            logStep("pmod requires exactly 2 arguments");
+
+            assertThatThrownBy(() -> FunctionRegistry.translate("pmod", "a"))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("pmod requires 2 arguments");
+        }
+    }
 }

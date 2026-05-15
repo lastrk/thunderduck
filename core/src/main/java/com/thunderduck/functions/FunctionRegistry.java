@@ -584,15 +584,22 @@ public class FunctionRegistry {
         DIRECT_MAPPINGS.put("least", "least");
 
         // Custom translator for pmod (positive modulo)
-        // DuckDB doesn't have pmod, so we emulate: pmod(a, b) = ((a % b) + b) % b
+        // DuckDB doesn't have pmod, so we emulate Spark's Pmod semantics:
+        //   r = a % b; if (r < 0) r + b else r
+        // The naive form ((a % b) + b) % b overflows INT64 when (a % b) is
+        // positive and b is near Long.MaxValue (e.g. mri-sandbox-data-jobs
+        // calls pmod(xxhash64(...), Long.MaxValue), and PR #41's signed
+        // spark_xxhash64 produces positive values where the unsigned-then-CAST
+        // path used to produce negative ones). Only add b when r < 0 — then
+        // r + b is guaranteed in [1, b-1], no overflow.
         CUSTOM_TRANSLATORS.put("pmod", args -> {
             if (args.length < 2) {
                 throw new IllegalArgumentException("pmod requires 2 arguments");
             }
             String a = args[0];
             String b = args[1];
-            // Positive modulo formula: ((a % b) + b) % b
-            return "(((" + a + ") % (" + b + ") + (" + b + ")) % (" + b + "))";
+            String mod = "((" + a + ") % (" + b + "))";
+            return "(CASE WHEN " + mod + " < 0 THEN " + mod + " + (" + b + ") ELSE " + mod + " END)";
         });
     }
 
