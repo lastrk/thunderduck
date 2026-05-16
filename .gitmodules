@@ -1,3 +1,0 @@
-[submodule "extensions/duckdb-delta"]
-	path = extensions/duckdb-delta
-	url = https://github.com/duckdb/duckdb-delta.git
