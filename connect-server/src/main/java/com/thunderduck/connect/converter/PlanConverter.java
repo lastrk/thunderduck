@@ -125,4 +125,14 @@ public class PlanConverter {
                 .map(this::convertExpression)
                 .toList();
     }
+
+    /**
+     * Returns the underlying RelationConverter for use by callers that need
+     * to convert relations directly (e.g., WriteOperationConverter).
+     *
+     * @return the RelationConverter
+     */
+    public RelationConverter getRelationConverter() {
+        return relationConverter;
+    }
 }

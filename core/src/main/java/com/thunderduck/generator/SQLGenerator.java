@@ -4286,4 +4286,19 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
             }
         };
     }
+
+    /**
+     * Generates SQL for a save command.
+     *
+     * <p>Dispatches on the sealed SaveCommand hierarchy to the appropriate
+     * visitor method.
+     *
+     * @param command the save command to translate
+     * @return the generated DuckDB SQL string
+     * @throws NullPointerException if command is null
+     */
+    public String generate(SaveCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        return command.toSQL(this);
+    }
 }
