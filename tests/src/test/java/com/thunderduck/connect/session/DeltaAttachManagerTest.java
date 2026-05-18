@@ -122,6 +122,56 @@ public class DeltaAttachManagerTest extends TestBase {
         manager.detachAll();
     }
 
+    // --- attachForCreate tests (TC-NEW-01 through TC-NEW-04) ---
+
+    @Test
+    @DisplayName("TC-NEW-01: attachForCreate adds alias to DuckDB catalog")
+    void testAttachForCreateAddsAlias() throws SQLException {
+        String alias = manager.attachForCreate("/fixtures/new_tbl");
+
+        assertThat(alias).startsWith("thdck_delta_");
+        assertThat(alias).matches("thdck_delta_[0-9a-f]{8}");
+        assertThat(manager.attachedCreateAliasesForTest()).hasSize(1);
+        assertThat(listAttachedCatalogs()).contains(alias);
+    }
+
+    @Test
+    @DisplayName("TC-NEW-02: attachForCreate is idempotent for the same path")
+    void testAttachForCreateIdempotent() throws SQLException {
+        String alias1 = manager.attachForCreate("/fixtures/new_tbl");
+        String alias2 = manager.attachForCreate("/fixtures/new_tbl");
+
+        assertThat(alias1).isEqualTo(alias2);
+        assertThat(manager.attachedCreateAliasesForTest()).hasSize(1);
+    }
+
+    @Test
+    @DisplayName("TC-NEW-03: Same path via attachAndGetAlias and attachForCreate produce distinct aliases")
+    void testReadPathAndCreatePathDistinctAliases() throws SQLException {
+        String readAlias = manager.attachAndGetAlias("/fixtures/shared", 0L, null);
+        String createAlias = manager.attachForCreate("/fixtures/shared");
+
+        assertThat(readAlias).isNotEqualTo(createAlias);
+        Set<String> attached = listAttachedCatalogs();
+        assertThat(attached).contains(readAlias, createAlias);
+    }
+
+    @Test
+    @DisplayName("TC-NEW-04: detachAll removes both read-path and create-path aliases")
+    void testDetachAllRemovesCreateAliases() throws SQLException {
+        String readAlias = manager.attachAndGetAlias("/fixtures/p1", 0L, null);
+        String createAlias = manager.attachForCreate("/fixtures/p2");
+
+        assertThat(listAttachedCatalogs()).contains(readAlias, createAlias);
+
+        manager.detachAll();
+
+        assertThat(manager.attachedAliasesForTest()).isEmpty();
+        assertThat(manager.attachedCreateAliasesForTest()).isEmpty();
+        Set<String> after = listAttachedCatalogs();
+        assertThat(after).doesNotContain(readAlias, createAlias);
+    }
+
     private Set<String> listAttachedCatalogs() throws SQLException {
         Set<String> out = new HashSet<>();
         try (Statement stmt = runtime.getConnection().createStatement();

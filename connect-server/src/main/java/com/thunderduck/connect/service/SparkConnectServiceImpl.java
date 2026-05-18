@@ -2067,19 +2067,27 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
             }
 
             if (saveCmd != null) {
-                // Phase 3 delta path
+                // Delta write path
                 try {
                     String sql = sqlGenerator.generate(saveCmd);
-                    logger.info("Executing delta append: {}", sql);
+                    logger.info("Executing delta write: {}", sql);
                     QueryExecutor exec = new QueryExecutor(session.getRuntime());
                     exec.execute(sql);
                     sendWriteSuccessResponse(session.getSessionId(), responseObserver);
-                    logger.info("✓ Delta append completed");
+                    logger.info("Delta write completed");
                     return;
                 } catch (Exception e) {
-                    logger.error("Delta append failed", e);
+                    String msg = e.getMessage() != null ? e.getMessage() : "";
+                    if (msg.toLowerCase().contains("already exists")) {
+                        logger.warn("Delta write target already exists: {}", msg);
+                        responseObserver.onError(Status.ALREADY_EXISTS
+                            .withDescription("Delta table already exists: " + msg)
+                            .asRuntimeException());
+                        return;
+                    }
+                    logger.error("Delta write failed", e);
                     responseObserver.onError(Status.INTERNAL
-                        .withDescription("Delta append failed: " + e.getMessage())
+                        .withDescription("Delta write failed: " + msg)
                         .asRuntimeException());
                     return;
                 }

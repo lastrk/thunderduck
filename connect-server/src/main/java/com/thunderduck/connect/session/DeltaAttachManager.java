@@ -41,6 +41,7 @@ public final class DeltaAttachManager {
     private final Connection connection;
     private final String sessionId;
     private final Map<String, String> aliasByKey = new HashMap<>();
+    private final Map<String, String> aliasByCreateKey = new HashMap<>();
 
     public DeltaAttachManager(Connection connection, String sessionId) {
         this.connection = Objects.requireNonNull(connection, "connection must not be null");
@@ -94,6 +95,39 @@ public final class DeltaAttachManager {
     }
 
     /**
+     * Attaches a delta path for CREATE with {@code allow_create true}, using a
+     * separate cache from {@link #attachAndGetAlias} to avoid alias collision when
+     * the same path is both read-attached and create-attached in one session.
+     * Idempotent: repeated calls with the same path return the cached alias.
+     *
+     * @param path absolute filesystem or URI path where the new delta table will be created
+     * @return the alias bound to this path for create operations
+     * @throws SQLException if the ATTACH fails
+     */
+    public String attachForCreate(String path) throws SQLException {
+        Objects.requireNonNull(path, "path must not be null");
+        String existing = aliasByCreateKey.get(path);
+        if (existing != null) {
+            return existing;
+        }
+
+        // prefix "create:" kept inside shortHash so this alias differs from the read-path alias
+        // for the same path (aliasByKey uses path|version|timestamp as key)
+        String alias = "thdck_delta_" + shortHash("create:" + path);
+        StringBuilder sql = new StringBuilder("ATTACH ");
+        sql.append(SQLQuoting.quoteLiteral(path));
+        sql.append(" AS ").append(alias);
+        sql.append(" (TYPE DELTA, allow_create true)");
+
+        try (Statement stmt = connection.createStatement()) {
+            stmt.execute(sql.toString());
+        }
+        aliasByCreateKey.put(path, alias);
+        logger.debug("[session {}] ATTACHed delta {} (allow_create true) as {}", sessionId, path, alias);
+        return alias;
+    }
+
+    /**
      * Returns the fully-qualified table reference for an alias previously returned
      * by {@link #attachAndGetAlias}. DuckDB names the attached delta table the same
      * as the catalog alias, under a fixed {@code main} schema.
@@ -103,12 +137,13 @@ public final class DeltaAttachManager {
     }
 
     /**
-     * DETACH every database this manager attached, in insertion order. Errors are
-     * logged at WARN but do not propagate — the underlying connection is about to
-     * be closed by {@code Session.close()} anyway, which clears all catalog state.
+     * DETACH every database this manager attached (both read-path and create-path),
+     * in insertion order. Errors are logged at WARN but do not propagate — the
+     * underlying connection is about to be closed by {@code Session.close()} anyway,
+     * which clears all catalog state.
      */
     public void detachAll() {
-        if (aliasByKey.isEmpty()) {
+        if (aliasByKey.isEmpty() && aliasByCreateKey.isEmpty()) {
             return;
         }
         for (String alias : aliasByKey.values()) {
@@ -119,6 +154,14 @@ public final class DeltaAttachManager {
             }
         }
         aliasByKey.clear();
+        for (String alias : aliasByCreateKey.values()) {
+            try (Statement stmt = connection.createStatement()) {
+                stmt.execute("DETACH " + alias);
+            } catch (SQLException e) {
+                logger.warn("[session {}] DETACH {} failed: {}", sessionId, alias, e.getMessage());
+            }
+        }
+        aliasByCreateKey.clear();
     }
 
     /**
@@ -126,6 +169,13 @@ public final class DeltaAttachManager {
      */
     Map<String, String> attachedAliasesForTest() {
         return Collections.unmodifiableMap(aliasByKey);
+    }
+
+    /**
+     * Read-only view of the (path → alias) create-path map, for tests.
+     */
+    Map<String, String> attachedCreateAliasesForTest() {
+        return Collections.unmodifiableMap(aliasByCreateKey);
     }
 
     private static String shortHash(String key) {

@@ -38,7 +38,7 @@
              `delta` extension that DuckDBRuntime's loadCommunityExtensions
              would otherwise pick up from THUNDERDUCK_EXTENSIONS. -->
         <delta.extension.repo>lastrk/duckdb-delta</delta.extension.repo>
-        <delta.extension.tag>snapshot-c58868e-build5</delta.extension.tag>
+        <delta.extension.tag>snapshot-d9861a6-build9</delta.extension.tag>
         <delta.extension.base.url>https://github.com/${delta.extension.repo}/releases/download/${delta.extension.tag}</delta.extension.base.url>
         <arrow.version>18.3.0</arrow.version>
         <spark.version>4.1.1</spark.version>

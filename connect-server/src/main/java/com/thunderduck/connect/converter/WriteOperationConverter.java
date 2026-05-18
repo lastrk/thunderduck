@@ -1,6 +1,7 @@
 package com.thunderduck.connect.converter;
 
 import com.thunderduck.logical.DeltaAppendCommand;
+import com.thunderduck.logical.DeltaCreateTableCommand;
 import com.thunderduck.logical.LogicalPlan;
 import com.thunderduck.logical.SaveCommand;
 import com.thunderduck.logical.SaveMode;
@@ -11,18 +12,19 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import java.sql.SQLException;
-import java.util.Collections;
-import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
 /**
  * Converts Spark Connect WriteOperation protos to SaveCommand objects.
  *
- * <p>Handles the routing logic for write operations, supporting delta-append
- * writes via DeltaAppendCommand and rejecting unsupported write modes/formats.
- * ATTACH for delta tables happens at conversion time and the resolved alias is
- * stored on the command.
+ * <p>Handles routing for delta write operations: APPEND mode produces a
+ * {@link DeltaAppendCommand}; ERROR_IF_EXISTS and UNSPECIFIED modes produce a
+ * {@link DeltaCreateTableCommand}. Returns {@code null} for non-delta formats,
+ * signalling the caller to fall back to the legacy write path. ATTACH for delta
+ * tables happens at conversion time and the resolved alias is stored on the
+ * command.
  */
 public final class WriteOperationConverter {
     private static final Logger logger = LoggerFactory.getLogger(WriteOperationConverter.class);
@@ -97,48 +99,47 @@ public final class WriteOperationConverter {
         targetPath = PathSchemeNormalizer.normalizeS3Scheme(targetPath);
         logger.debug("Target path: {}", targetPath);
 
-        // Validate mode: only APPEND is supported
+        // Determine the write mode and route to the appropriate command
         SaveMode mode = SaveMode.fromProto(writeOp.getMode().getNumber());
-        if (mode == SaveMode.UNSPECIFIED || mode == SaveMode.APPEND) {
-            // APPEND is OK; UNSPECIFIED we'll treat as APPEND for now
-            if (mode == SaveMode.UNSPECIFIED) {
-                logger.debug("Mode is UNSPECIFIED, treating as APPEND for delta");
-            }
-        } else if (mode == SaveMode.IGNORE) {
-            // IGNORE for delta (where table always exists) is a no-op, but we'll reject
-            // for clarity — users should use APPEND if they want to write
-            throw new UnsupportedWriteException(
-                "Delta write mode IGNORE is not supported. Use APPEND for delta writes.");
-        } else {
-            throw new UnsupportedWriteException(
-                "Delta write mode " + mode + " is not supported. Only APPEND is supported.");
-        }
-
-        // Reject partitioning columns and other unsupported options
-        if (writeOp.getPartitioningColumnsCount() > 0) {
-            throw new UnsupportedWriteException(
-                "Partition columns cannot be specified on append; managed by table metadata.");
-        }
 
         // Check for unsupported options
         Map<String, String> options = writeOp.getOptionsMap();
         if (options.containsKey("mergeSchema")) {
             throw new UnsupportedWriteException(
-                "mergeSchema option is not supported for delta writes in Phase 3.");
+                "mergeSchema option is not supported for delta writes.");
         }
 
-        // Convert the input relation to a logical plan
-        LogicalPlan inputPlan;
-        try {
-            inputPlan = relationConverter.convert(writeOp.getInput());
-        } catch (PlanConversionException e) {
-            throw e; // Re-throw, caught by service layer
-        } catch (RuntimeException e) {
-            throw new PlanConversionException("Failed to convert input relation for delta write", e);
-        }
-        logger.debug("Converted input relation to {}", inputPlan.getClass().getSimpleName());
+        // Extract partition columns (proto list is unmodifiable; constructor copies)
+        List<String> partitionColumns = writeOp.getPartitioningColumnsList();
 
-        // ATTACH the delta table at conversion time and get the alias
+        if (mode == SaveMode.APPEND) {
+            // APPEND: partition columns are not allowed (managed by existing table metadata)
+            if (!partitionColumns.isEmpty()) {
+                throw new UnsupportedWriteException(
+                    "Partition columns cannot be specified on append; managed by table metadata.");
+            }
+            return convertAppend(writeOp, targetPath, options);
+        } else if (mode == SaveMode.UNSPECIFIED || mode == SaveMode.ERROR_IF_EXISTS) {
+            // CTAS: create a new delta table (UNSPECIFIED is Spark's default, same as ERROR_IF_EXISTS)
+            if (mode == SaveMode.UNSPECIFIED) {
+                logger.debug("Mode is UNSPECIFIED, treating as ERROR_IF_EXISTS (CTAS) for delta");
+            }
+            return convertCtas(writeOp, targetPath, partitionColumns, options);
+        } else if (mode == SaveMode.IGNORE) {
+            throw new UnsupportedWriteException(
+                "Delta write mode IGNORE is not supported.");
+        } else {
+            throw new UnsupportedWriteException(
+                "Delta write mode " + mode + " is not supported. Use APPEND or ERROR_IF_EXISTS.");
+        }
+    }
+
+    private SaveCommand convertAppend(
+            WriteOperation writeOp,
+            String targetPath,
+            Map<String, String> options) throws PlanConversionException {
+        LogicalPlan inputPlan = convertInput(writeOp);
+
         String attachedAlias;
         try {
             attachedAlias = deltaAttachManager.attachAndGetAlias(targetPath, null, null);
@@ -147,15 +148,39 @@ public final class WriteOperationConverter {
             throw new PlanConversionException("Failed to attach delta table at " + targetPath, e);
         }
 
-        // Compute the fully-qualified table reference for the attached alias
         String tableRef = DeltaAttachManager.tableRef(attachedAlias);
-
-        // Return the SaveCommand
-        return new DeltaAppendCommand(
-            inputPlan,
-            tableRef,
-            targetPath,
-            Collections.unmodifiableMap(new HashMap<>(options))
-        );
+        return new DeltaAppendCommand(inputPlan, tableRef, targetPath, options);
     }
+
+    private SaveCommand convertCtas(
+            WriteOperation writeOp,
+            String targetPath,
+            List<String> partitionColumns,
+            Map<String, String> options) throws PlanConversionException {
+        LogicalPlan inputPlan = convertInput(writeOp);
+
+        String attachedAlias;
+        try {
+            attachedAlias = deltaAttachManager.attachForCreate(targetPath);
+            logger.debug("Attached delta table {} (allow_create true) as {}", targetPath, attachedAlias);
+        } catch (SQLException e) {
+            throw new PlanConversionException(
+                "Failed to attach delta table for create at " + targetPath, e);
+        }
+
+        return new DeltaCreateTableCommand(inputPlan, attachedAlias, targetPath, partitionColumns, options);
+    }
+
+    private LogicalPlan convertInput(WriteOperation writeOp) throws PlanConversionException {
+        try {
+            LogicalPlan inputPlan = relationConverter.convert(writeOp.getInput());
+            logger.debug("Converted input relation to {}", inputPlan.getClass().getSimpleName());
+            return inputPlan;
+        } catch (PlanConversionException e) {
+            throw e;
+        } catch (RuntimeException e) {
+            throw new PlanConversionException("Failed to convert input relation for delta write", e);
+        }
+    }
+
 }

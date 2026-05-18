@@ -8,7 +8,7 @@ import com.thunderduck.generator.SQLGenerator;
  * rows into a delta table). Unlike logical plans which produce row sets with
  * schemas, save commands are side effects that return completion status.
  */
-public abstract sealed class SaveCommand permits DeltaAppendCommand {
+public abstract sealed class SaveCommand permits DeltaAppendCommand, DeltaCreateTableCommand {
     protected final LogicalPlan input;
 
     protected SaveCommand(LogicalPlan input) {

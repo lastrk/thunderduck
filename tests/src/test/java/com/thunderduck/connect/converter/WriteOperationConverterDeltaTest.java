@@ -1,16 +1,20 @@
 package com.thunderduck.connect.converter;
 
+import com.thunderduck.connect.session.DeltaAttachManager;
 import com.thunderduck.logical.DeltaAppendCommand;
+import com.thunderduck.logical.DeltaCreateTableCommand;
+import com.thunderduck.logical.SaveCommand;
+import com.thunderduck.runtime.DuckDBRuntime;
 import com.thunderduck.test.TestBase;
 import com.thunderduck.test.TestCategories;
+import org.apache.spark.connect.proto.Range;
 import org.apache.spark.connect.proto.Relation;
 import org.apache.spark.connect.proto.WriteOperation;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
-
-import java.util.HashMap;
-import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -20,55 +24,218 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 @DisplayName("WriteOperationConverter Delta Tests")
 public class WriteOperationConverterDeltaTest extends TestBase {
 
+    private DuckDBRuntime runtime;
+    private WriteOperationConverter converter;
+
+    @BeforeEach
+    @Override
+    public void setUp(org.junit.jupiter.api.TestInfo testInfo) {
+        super.setUp(testInfo);
+        runtime = DuckDBRuntime.create(
+            "jdbc:duckdb::memory:write_op_converter_test_" + System.nanoTime());
+        DeltaAttachManager attachManager =
+            new DeltaAttachManager(runtime.getConnection(), "test-session");
+        RelationConverter relationConverter =
+            new RelationConverter(new ExpressionConverter());
+        converter = new WriteOperationConverter(relationConverter, attachManager);
+    }
+
+    @AfterEach
+    @Override
+    public void tearDown(org.junit.jupiter.api.TestInfo testInfo) {
+        if (runtime != null) {
+            runtime.close();
+        }
+        super.tearDown(testInfo);
+    }
+
+    /** Builds a WriteOperation for a delta path with the given mode and partition columns. */
+    private static WriteOperation deltaWriteOp(
+            String path,
+            WriteOperation.SaveMode mode,
+            String... partitionCols) {
+        WriteOperation.Builder builder = WriteOperation.newBuilder()
+            .setSource("delta")
+            .setPath(path)
+            .setMode(mode)
+            .setInput(rangeRelation());
+        for (String col : partitionCols) {
+            builder.addPartitioningColumns(col);
+        }
+        return builder.build();
+    }
+
+    /** Builds a simple Range(0..10, step=1) as the input relation. */
+    private static Relation rangeRelation() {
+        return Relation.newBuilder()
+            .setRange(Range.newBuilder().setEnd(10).setStep(1).build())
+            .build();
+    }
+
     @Nested
     @DisplayName("Non-Delta Formats")
     class NonDeltaFormats {
+
         @Test
-        @DisplayName("TC-001: Return null for parquet format")
+        @DisplayName("TC-001: Non-delta format returns null (signals legacy path)")
         void testParquetReturnsNull() throws Exception {
             logStep("Arrange");
             WriteOperation writeOp = WriteOperation.newBuilder()
                 .setSource("parquet")
                 .setPath("/path/to/file")
-                .setInput(Relation.getDefaultInstance())
+                .setMode(WriteOperation.SaveMode.SAVE_MODE_APPEND)
+                .setInput(rangeRelation())
                 .build();
 
             logStep("Act");
-            // Cannot fully test without mocking, just verify it doesn't crash
-            logStep("Note: Full integration tests require DeltaAttachManager");
+            SaveCommand result = converter.convert(writeOp);
+
+            logStep("Assert");
+            assertThat(result).isNull();
         }
     }
 
     @Nested
-    @DisplayName("Delta Format Validation")
-    class DeltaFormatValidation {
-        @Test
-        @DisplayName("TC-101: Reject delta without input")
-        void testDeltaWithoutInput() {
-            logStep("Arrange");
-            WriteOperation writeOp = WriteOperation.newBuilder()
-                .setSource("delta")
-                .setPath("/path/to/delta")
-                .build();
+    @DisplayName("CTAS routing (ERROR_IF_EXISTS / UNSPECIFIED)")
+    class CtasRouting {
 
-            logStep("Note: Cannot test without mocking DeltaAttachManager");
+        @Test
+        @DisplayName("TC-NEW-01: ERROR_IF_EXISTS returns DeltaCreateTableCommand")
+        void testErrorIfExistsReturnsCtas() throws Exception {
+            logStep("Arrange");
+            WriteOperation writeOp = deltaWriteOp(
+                "/fixtures/new_tbl_error",
+                WriteOperation.SaveMode.SAVE_MODE_ERROR_IF_EXISTS);
+
+            logStep("Act");
+            SaveCommand cmd = converter.convert(writeOp);
+
+            logStep("Assert");
+            assertThat(cmd).isInstanceOf(DeltaCreateTableCommand.class);
         }
 
         @Test
-        @DisplayName("TC-102: SaveMode enum conversion works")
-        void testSaveModeConversion() {
+        @DisplayName("TC-NEW-02: UNSPECIFIED returns DeltaCreateTableCommand")
+        void testUnspecifiedReturnsCtas() throws Exception {
+            logStep("Arrange");
+            WriteOperation writeOp = deltaWriteOp(
+                "/fixtures/new_tbl_unspecified",
+                WriteOperation.SaveMode.SAVE_MODE_UNSPECIFIED);
+
             logStep("Act");
-            org.apache.spark.connect.proto.WriteOperation.SaveMode mode =
-                org.apache.spark.connect.proto.WriteOperation.SaveMode.forNumber(1);
+            SaveCommand cmd = converter.convert(writeOp);
 
             logStep("Assert");
-            assertThat(mode).isNotNull();
+            assertThat(cmd).isInstanceOf(DeltaCreateTableCommand.class);
+        }
+
+        @Test
+        @DisplayName("TC-NEW-03: ERROR_IF_EXISTS with partition columns yields correct columns on cmd")
+        void testErrorIfExistsWithPartitions() throws Exception {
+            logStep("Arrange");
+            WriteOperation writeOp = deltaWriteOp(
+                "/fixtures/new_partitioned",
+                WriteOperation.SaveMode.SAVE_MODE_ERROR_IF_EXISTS,
+                "region", "year");
+
+            logStep("Act");
+            SaveCommand cmd = converter.convert(writeOp);
+
+            logStep("Assert");
+            assertThat(cmd).isInstanceOf(DeltaCreateTableCommand.class);
+            DeltaCreateTableCommand ctasCmd = (DeltaCreateTableCommand) cmd;
+            assertThat(ctasCmd.partitionColumns()).containsExactly("region", "year");
+        }
+
+        @Test
+        @DisplayName("TC-NEW-04: ERROR_IF_EXISTS without partitions yields empty partition list")
+        void testErrorIfExistsNoPartitions() throws Exception {
+            logStep("Arrange");
+            WriteOperation writeOp = deltaWriteOp(
+                "/fixtures/new_tbl_no_parts",
+                WriteOperation.SaveMode.SAVE_MODE_ERROR_IF_EXISTS);
+
+            logStep("Act");
+            SaveCommand cmd = converter.convert(writeOp);
+
+            logStep("Assert");
+            DeltaCreateTableCommand ctasCmd = (DeltaCreateTableCommand) cmd;
+            assertThat(ctasCmd.partitionColumns()).isEmpty();
+        }
+    }
+
+    @Nested
+    @DisplayName("Unsupported mode rejection")
+    class UnsupportedModes {
+
+        @Test
+        @DisplayName("TC-NEW-05: OVERWRITE still throws UnsupportedWriteException")
+        void testOverwriteThrows() {
+            logStep("Arrange");
+            WriteOperation writeOp = deltaWriteOp(
+                "/fixtures/existing",
+                WriteOperation.SaveMode.SAVE_MODE_OVERWRITE);
+
+            logStep("Act & Assert");
+            assertThatThrownBy(() -> converter.convert(writeOp))
+                .isInstanceOf(UnsupportedWriteException.class)
+                .hasMessageContaining("not supported");
+        }
+
+        @Test
+        @DisplayName("TC-NEW-06: IGNORE still throws UnsupportedWriteException")
+        void testIgnoreThrows() {
+            logStep("Arrange");
+            WriteOperation writeOp = deltaWriteOp(
+                "/fixtures/existing",
+                WriteOperation.SaveMode.SAVE_MODE_IGNORE);
+
+            logStep("Act & Assert");
+            assertThatThrownBy(() -> converter.convert(writeOp))
+                .isInstanceOf(UnsupportedWriteException.class)
+                .hasMessageContaining("IGNORE");
+        }
+
+        @Test
+        @DisplayName("TC-NEW-07: APPEND with partition columns throws UnsupportedWriteException")
+        void testAppendWithPartitionColumnsThrows() {
+            logStep("Arrange");
+            WriteOperation writeOp = deltaWriteOp(
+                "/fixtures/existing",
+                WriteOperation.SaveMode.SAVE_MODE_APPEND,
+                "region");
+
+            logStep("Act & Assert");
+            assertThatThrownBy(() -> converter.convert(writeOp))
+                .isInstanceOf(UnsupportedWriteException.class)
+                .hasMessageContaining("Partition columns cannot be specified on append");
+        }
+    }
+
+    @Nested
+    @DisplayName("APPEND routing")
+    class AppendRouting {
+
+        @Test
+        @DisplayName("TC-APP-01: APPEND without partitions returns DeltaAppendCommand")
+        void testAppendReturnsDeltaAppendCommand() throws Exception {
+            logStep("Arrange");
+            WriteOperation writeOp = deltaWriteOp(
+                "/fixtures/existing_append",
+                WriteOperation.SaveMode.SAVE_MODE_APPEND);
+
+            logStep("Act");
+            SaveCommand cmd = converter.convert(writeOp);
+
+            logStep("Assert");
+            assertThat(cmd).isInstanceOf(DeltaAppendCommand.class);
         }
     }
 
     @Nested
     @DisplayName("UnsupportedWriteException")
     class ExceptionHandling {
+
         @Test
         @DisplayName("TC-201: UnsupportedWriteException with message")
         void testExceptionMessage() {
