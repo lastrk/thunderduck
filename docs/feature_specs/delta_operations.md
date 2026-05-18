@@ -102,27 +102,27 @@ spark.read.format("delta").option("timestampAsOf", "2025-10-14T10:00:00Z").load(
 #### REQ-DELTA-W01 — Append to existing Delta table
 ```python
 df.write.format("delta").mode("append").save(path)
-# SaveMode.UNSPECIFIED is also treated as APPEND
 ```
 | | |
 |---|---|
 | **DuckDB SQL** | `ATTACH '<path>' AS thdck_delta_<hash> (TYPE delta, allow_create true)` + `INSERT INTO "thdck_delta_<hash>"."main"."thdck_delta_<hash>" <input SELECT>` |
-| **Status** | **SUPPORTED (unit only)** |
-| **Tests** | `DeltaAppendCommandTest.java` (SQL generation), `DeltaAttachManagerTest.java` (ATTACH lifecycle) — no Python E2E write test yet |
+| **Status** | **SUPPORTED + E2E** |
+| **Tests** | Java: `DeltaAppendCommandTest`, `DeltaAttachManagerTest`, `WriteOperationConverterDeltaTest`. Python: `test_delta_write_differential.py::test_append_to_existing_table`, `::test_append_creates_new_rows` |
 | **Compiler path** | `WriteOperationConverter` → `DeltaAttachManager.attachAndGetAlias(path, null, null)` → `DeltaAppendCommand` → `toSQL()` → `INSERT INTO` |
-| **E2E test gap** | Python test that writes via thunderduck and reads back via both servers is missing |
 
-#### REQ-DELTA-W02 — Create new Delta table (CTAS) ← **newly unblocked**
+#### REQ-DELTA-W02 — Create new Delta table (CTAS)
 ```python
-df.write.format("delta").save(new_path)             # SaveMode.ERROR_IF_EXISTS
+df.write.format("delta").save(new_path)             # SaveMode.ERROR_IF_EXISTS (Spark default)
 df.write.format("delta").mode("error").save(new_path)
 ```
 | | |
 |---|---|
-| **DuckDB SQL target** | `ATTACH '<path>' AS a (TYPE delta, allow_create true)` + `CREATE TABLE a.<name> AS SELECT …` |
-| **Status** | **AVAILABLE** |
-| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("Delta write mode ERROR_IF_EXISTS is not supported")` |
-| **Required work** | New `DeltaCreateTableCommand` logical node (or extend `DeltaAppendCommand`); route `SaveMode.ERROR_IF_EXISTS` in `WriteOperationConverter` to CTAS; ATTACH must use `allow_create true` (already done for appends) |
+| **DuckDB SQL** | `ATTACH '<path>' AS thdck_delta_<hash> (TYPE delta, allow_create true)` + `CREATE TABLE "thdck_delta_<hash>"."main"."thdck_delta_<hash>" AS <input SELECT>` |
+| **Status** | **SUPPORTED + E2E** |
+| **Tests** | Java: `DeltaCreateTableCommandTest`, `DeltaAttachManagerTest` (`attachForCreate` lifecycle), `WriteOperationConverterDeltaTest` (CTAS routing). Python: `test_delta_write_differential.py::test_ctas_write_and_read`, `::test_ctas_error_if_exists_raises` |
+| **Compiler path** | `WriteOperationConverter` → `DeltaAttachManager.attachForCreate(path)` → `DeltaCreateTableCommand` → `toSQL()` → `CREATE TABLE … AS SELECT` |
+| **Error mapping** | If the target path already contains a delta table, the DuckDB "already exists" error is surfaced as gRPC `Status.ALREADY_EXISTS`, which PySpark raises as an `AnalysisException` (matches Spark's `mode("error")` contract). |
+| **Semantics** | `SaveMode.UNSPECIFIED` (no `.mode()` call) also routes here — this matches Spark's default for `df.write.format("delta").save(path)`. |
 
 #### REQ-DELTA-W03 — Create with IGNORE if exists
 ```python
@@ -132,7 +132,8 @@ df.write.format("delta").mode("ignore").save(path)
 |---|---|
 | **Status** | **BLOCKED-EXTENSION** |
 | **Block reason** | duckdb-delta has no `CREATE TABLE IF NOT EXISTS` CTAS variant; rejects with `BinderException` |
-| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("Delta write mode IGNORE is not supported")` |
+| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("Delta write mode IGNORE is not supported.")` |
+| **Documented stub** | `test_delta_write_differential.py::test_ignore_write_and_read` (`@pytest.mark.skip` with unblock condition) |
 
 #### REQ-DELTA-W04 — Overwrite Delta table
 ```python
@@ -143,19 +144,20 @@ df.write.format("delta").mode("overwrite").save(path)
 | **DuckDB SQL target** | Would require `CREATE OR REPLACE TABLE …` |
 | **Status** | **BLOCKED-EXTENSION** |
 | **Block reason** | duckdb-delta explicitly rejects `CREATE OR REPLACE` with `BinderException` |
-| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("Delta write mode OVERWRITE is not supported")` |
+| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("Delta write mode OVERWRITE is not supported. Use APPEND or ERROR_IF_EXISTS.")` |
+| **Documented stub** | `test_delta_write_differential.py::test_overwrite_write_and_read` (`@pytest.mark.skip` with unblock condition) |
 
-#### REQ-DELTA-W05 — Partitioned write (create new table) ← **newly unblocked**
+#### REQ-DELTA-W05 — Partitioned write (create new table)
 ```python
 df.write.format("delta").partitionBy("region", "year").save(new_path)
 ```
 | | |
 |---|---|
-| **DuckDB SQL target** | `CREATE TABLE a.t PARTITIONED BY (region, year) AS SELECT …` |
-| **Status** | **AVAILABLE** |
-| **Block reason** | Paired with REQ-DELTA-W02 (CTAS); duckdb-delta d9861a6-build9 fully supports partitioned CTAS |
-| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("Partition columns cannot be specified on append; managed by table metadata.")` |
-| **Required work** | Extend `DeltaCreateTableCommand` to emit `PARTITIONED BY (cols)` when partition columns are present on a CTAS write |
+| **DuckDB SQL** | `CREATE TABLE "thdck_delta_<hash>"."main"."thdck_delta_<hash>" PARTITIONED BY ("region", "year") AS <input SELECT>` |
+| **Status** | **SUPPORTED + E2E** |
+| **Tests** | Java: `DeltaCreateTableCommandTest` (single + multi-column partition SQL generation). Python: `test_delta_write_differential.py::test_partitioned_ctas_write_and_read` (1 column), `::test_multi_column_partitioned_ctas` (2 columns) |
+| **Compiler path** | `WriteOperationConverter` forwards `partitioningColumns` proto field → `DeltaCreateTableCommand.partitionColumns` → `toSQL()` emits `PARTITIONED BY (...)` |
+| **Notes** | Partition columns are only honoured on CTAS. Specifying `partitionBy()` on an APPEND raises `UnsupportedWriteException("Partition columns cannot be specified on append; managed by table metadata.")`. |
 
 #### REQ-DELTA-W06 — Schema merge on append
 ```python
@@ -165,7 +167,7 @@ df.write.format("delta").mode("append").option("mergeSchema", "true").save(path)
 |---|---|
 | **Status** | **BLOCKED-EXTENSION** |
 | **Block reason** | Schema evolution not implemented in duckdb-delta |
-| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("mergeSchema option is not supported for delta writes in Phase 3")` |
+| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("mergeSchema option is not supported for delta writes.")` |
 
 #### REQ-DELTA-W07 — Save as table (catalog-based)
 ```python
@@ -175,7 +177,7 @@ df.write.format("delta").saveAsTable("catalog.db.table")
 |---|---|
 | **Status** | **BLOCKED-EXTENSION** |
 | **Block reason** | Requires Unity Catalog / Hive Metastore; duckdb-delta has no Hive-compatible catalog |
-| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("saveAsTable is not supported for delta; use df.write.format('delta').save('<path>')")` |
+| **Current behaviour** | `WriteOperationConverter` throws `UnsupportedWriteException("saveAsTable is not supported for delta; use df.write.format('delta').save('<path>').")` |
 
 ---
 
@@ -267,31 +269,41 @@ DeltaTable.forPath(spark, path).vacuum(retentionHours=168)
 
 ---
 
-## 4. Action Summary
+## 4. Implementation Status Summary
 
-### Actionable now (duckdb-delta d9861a6-build9 unblocked these):
+### Supported with end-to-end differential coverage:
 
-| Req | Spark API | Work needed in thunderduck |
-|-----|-----------|---------------------------|
-| **REQ-DELTA-W02** | `df.write.format("delta").save(new_path)` | New `DeltaCreateTableCommand`; route `SaveMode.ERROR_IF_EXISTS` in `WriteOperationConverter` to `CREATE TABLE <alias>.<name> AS SELECT …` |
-| **REQ-DELTA-W05** | `.partitionBy(cols).save(new_path)` | Extend `DeltaCreateTableCommand` to emit `PARTITIONED BY (cols)` in the CTAS SQL |
+| Req | Spark API | Phase landed |
+|-----|-----------|--------------|
+| REQ-DELTA-R01 | `spark.read.format("delta").load(path)` | Phase 1 |
+| REQ-DELTA-R02 | `.option("versionAsOf", N)` | Phase 1 (read) + Phase 2 (ATTACH-based) |
+| REQ-DELTA-W01 | `df.write.format("delta").mode("append").save(path)` | Phase 3 (Java) + Phase 5 (Python E2E) |
+| REQ-DELTA-W02 | `df.write.format("delta").save(new_path)` (CTAS) | Phase 4 (Java) + Phase 5 (Python E2E) |
+| REQ-DELTA-W05 | `.partitionBy(cols).save(new_path)` (partitioned CTAS) | Phase 4 (Java) + Phase 5 (Python E2E) |
 
-### Blocked until duckdb-delta adds support:
+### Wired, test skipped (no extension support):
+
+| Req | Spark API | Reason |
+|-----|-----------|--------|
+| REQ-DELTA-R03 | `option("timestampAsOf", ts)` | duckdb-delta only accepts `VERSION`; `RelationConverter` throws `PlanConversionException` rather than silently dropping the option |
+
+### Blocked at extension level (raise `UnsupportedWriteException` or similar):
 
 | Req | Spark API | Blocking gap in extension |
 |-----|-----------|--------------------------|
-| REQ-DELTA-R03 | `option("timestampAsOf", ts)` | `AT (TIMESTAMP => ...)` not implemented |
 | REQ-DELTA-W03 | `.mode("ignore")` | No `CREATE TABLE IF NOT EXISTS` variant |
 | REQ-DELTA-W04 | `.mode("overwrite")` | `CREATE OR REPLACE TABLE` rejected |
 | REQ-DELTA-W06 | `mergeSchema` | Schema evolution not implemented |
+| REQ-DELTA-W07 | `saveAsTable(...)` | No Hive-compatible catalog |
 | REQ-DELTA-M01 | `DeltaTable.merge()` | `MERGE INTO` not implemented |
 | REQ-DELTA-M02 | `DeltaTable.update()` | `UPDATE` throws `NotImplementedException` |
 | REQ-DELTA-M03 | `DeltaTable.delete()` | `DELETE FROM` designed but not committed |
 | REQ-DELTA-H04 | `DeltaTable.optimize()` | Compaction not implemented |
 | REQ-DELTA-H05 | `DeltaTable.vacuum()` | Vacuum not implemented |
 
-### E2E test gaps (wired, no Python integration test):
+### Available at extension level, not surfaced through thunderduck:
 
-| Req | Missing test |
-|-----|-------------|
-| REQ-DELTA-W01 | Python differential test: write rows via thunderduck `df.write.format("delta").mode("append")`, read back via both servers, compare |
+| Req | Surface | Note |
+|-----|---------|------|
+| REQ-DELTA-H02 | `delta_list_files()` file-level metadata | No Spark API equivalent; would need a custom SQL function or `DeltaTable.detail()`-like wrapper |
+| REQ-DELTA-H03 | `CHECKPOINT <alias>` | Operational; not typically called by user code |
