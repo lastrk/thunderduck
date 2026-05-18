@@ -2125,8 +2125,12 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
             // Enable PER_THREAD_OUTPUT when the destination looks like a directory
             // so files land inside it and the read side's /**/*.parquet glob finds them.
             // Mutually exclusive with PARTITION_BY (handled by the predicate).
+            // Gated to parquet because the read side (RelationConverter.convertRead)
+            // only supports parquet — CSV/JSON directory writes would have no
+            // symmetric read path and would surprise users with a layout change.
             boolean hasPartitioning = writeOp.getPartitioningColumnsCount() > 0;
-            boolean directoryDestination = WriteDestination.isDirectory(outputPath, format, hasPartitioning);
+            boolean directoryDestination = format.equals("parquet")
+                && WriteDestination.isDirectory(outputPath, format, hasPartitioning);
             if (directoryDestination) {
                 copySQL.append(", PER_THREAD_OUTPUT true");
                 logger.debug("WriteOperation: PER_THREAD_OUTPUT enabled for directory destination '{}'", outputPath);
