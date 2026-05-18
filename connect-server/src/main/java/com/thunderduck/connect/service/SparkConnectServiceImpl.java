@@ -5,6 +5,7 @@ import com.thunderduck.connect.converter.ExpressionConverter;
 import com.thunderduck.connect.session.Session;
 import com.thunderduck.connect.session.SessionManager;
 import com.thunderduck.connect.util.PathSchemeNormalizer;
+import com.thunderduck.connect.util.WriteDestination;
 import com.thunderduck.connect.sql.SQLParameterSubstitution;
 import com.thunderduck.generator.SQLGenerator;
 import com.thunderduck.logical.LogicalPlan;
@@ -2117,6 +2118,22 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                 copySQL.append(", COMPRESSION ").append(options.get("compression").toUpperCase());
             } else if (format.equals("parquet")) {
                 copySQL.append(", COMPRESSION SNAPPY"); // Default for parquet
+            }
+
+            // Spark's df.write.parquet("dir") writes part files inside "dir".
+            // DuckDB defaults to writing a single object at the literal path.
+            // Enable PER_THREAD_OUTPUT when the destination looks like a directory
+            // so files land inside it and the read side's /**/*.parquet glob finds them.
+            // Mutually exclusive with PARTITION_BY (handled by the predicate).
+            // Gated to parquet because the read side (RelationConverter.convertRead)
+            // only supports parquet — CSV/JSON directory writes would have no
+            // symmetric read path and would surprise users with a layout change.
+            boolean hasPartitioning = writeOp.getPartitioningColumnsCount() > 0;
+            boolean directoryDestination = format.equals("parquet")
+                && WriteDestination.isDirectory(outputPath, format, hasPartitioning);
+            if (directoryDestination) {
+                copySQL.append(", PER_THREAD_OUTPUT true");
+                logger.debug("WriteOperation: PER_THREAD_OUTPUT enabled for directory destination '{}'", outputPath);
             }
 
             // Add partitioning if specified
