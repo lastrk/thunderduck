@@ -15,6 +15,7 @@ Covers:
 - schema with nested structs
 """
 
+import os
 import sys
 import time
 from pathlib import Path
@@ -22,13 +23,30 @@ from pathlib import Path
 import pyarrow as pa
 import pytest
 
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from utils.dataframe_diff import assert_dataframes_equal
+
+from utils.dataframe_diff import assert_dataframes_equal  # noqa: E402
+
 
 try:
-    from deltalake import write_deltalake, DeltaTable
+    from deltalake import DeltaTable, write_deltalake
 except ImportError as exc:  # pragma: no cover
     pytest.skip(f"deltalake not installed: {exc}", allow_module_level=True)
+
+
+# Skip every test in this module unless the bundled duckdb_delta extension
+# is reliably present. The relaxed-mode CI build does not pass
+# -Pbuild-extension, so core/src/main/resources/extensions/<platform>/
+# delta.duckdb_extension is absent and `delta_scan` / `ATTACH ... (TYPE DELTA)`
+# fail at runtime with a Catalog Error. Strict mode bundles the binary.
+_COMPAT_MODE = os.environ.get("THUNDERDUCK_COMPAT_MODE", "auto").lower()
+if _COMPAT_MODE != "strict":
+    pytest.skip(
+        "Delta read tests require the bundled duckdb_delta extension; "
+        "set THUNDERDUCK_COMPAT_MODE=strict (built with -Pbuild-extension).",
+        allow_module_level=True,
+    )
 
 
 
@@ -137,7 +155,7 @@ def _ms_to_iso(ts_ms: int) -> str:
     triggers DELTA_TIMESTAMP_EARLIER_THAN_AVAILABLE on the reference side.
     """
     import datetime
-    dt = datetime.datetime.fromtimestamp(ts_ms / 1000.0, tz=datetime.timezone.utc)
+    dt = datetime.datetime.fromtimestamp(ts_ms / 1000.0, tz=datetime.UTC)
     # isoformat with timespec='milliseconds' yields '...T17:30:07.878+00:00';
     # swap the offset for 'Z' to match Spark's preferred form.
     return dt.isoformat(timespec="milliseconds").replace("+00:00", "Z")
@@ -173,7 +191,7 @@ class TestDeltaRead_Differential:
         """versionAsOf=0 returns only the first 2 rows; versionAsOf=2 returns all 6."""
         path = versioned_delta["path"]
         for v in (0, 1, 2):
-            def run(spark):
+            def run(spark, v=v):
                 return spark.read.format("delta").option("versionAsOf", v).load(path).orderBy("id")
             assert_dataframes_equal(
                 run(spark_reference), run(spark_thunderduck),
@@ -194,7 +212,7 @@ class TestDeltaRead_Differential:
         path = versioned_delta["path"]
         for v, ts_ms in versioned_delta["version_timestamps_ms"].items():
             ts_iso = _ms_to_iso(ts_ms)
-            def run(spark):
+            def run(spark, ts_iso=ts_iso):
                 return spark.read.format("delta").option("timestampAsOf", ts_iso).load(path).orderBy("id")
             assert_dataframes_equal(
                 run(spark_reference), run(spark_thunderduck),

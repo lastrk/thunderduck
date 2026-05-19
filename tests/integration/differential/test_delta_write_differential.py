@@ -7,19 +7,37 @@ Covers REQ-DELTA-W01 (append), REQ-DELTA-W02 (CTAS), REQ-DELTA-W05
 skipped stubs with documented unblock conditions.
 """
 
+import os
 import sys
 from pathlib import Path
 
 import pyarrow as pa
 import pytest
 
+
 sys.path.insert(0, str(Path(__file__).parent.parent))
-from utils.dataframe_diff import assert_dataframes_equal
+
+from utils.dataframe_diff import assert_dataframes_equal  # noqa: E402
+
 
 try:
     from deltalake import write_deltalake
 except ImportError as exc:  # pragma: no cover
     pytest.skip(f"deltalake not installed: {exc}", allow_module_level=True)
+
+
+# Skip every test in this module unless the bundled duckdb_delta extension
+# is reliably present. The relaxed-mode CI build does not pass
+# -Pbuild-extension, so core/src/main/resources/extensions/<platform>/
+# delta.duckdb_extension is absent and write-path ATTACH ... (TYPE DELTA)
+# / delta_scan calls fail at runtime with a Catalog Error.
+_COMPAT_MODE = os.environ.get("THUNDERDUCK_COMPAT_MODE", "auto").lower()
+if _COMPAT_MODE != "strict":
+    pytest.skip(
+        "Delta write tests require the bundled duckdb_delta extension; "
+        "set THUNDERDUCK_COMPAT_MODE=strict (built with -Pbuild-extension).",
+        allow_module_level=True,
+    )
 
 
 # ----- fixtures --------------------------------------------------------------
