@@ -82,26 +82,31 @@ public class SchemaInferrer {
             return StringType.get(); // Default fallback
         }
 
-        String upper = duckdbType.toUpperCase().trim();
+        String trimmed = duckdbType.trim();
+        String upper = trimmed.toUpperCase();
 
         // Handle DECIMAL(p,s) or NUMERIC(p,s) with precision and scale
         if (upper.startsWith("DECIMAL(") || upper.startsWith("NUMERIC(")) {
             return parseDecimalType(upper);
         }
 
-        // Handle LIST types: LIST(INTEGER), INTEGER[], VARCHAR[]
+        // Handle LIST types: LIST(INTEGER), INTEGER[], VARCHAR[].
+        // Pass the original (non-uppercased) string so nested STRUCT field
+        // names preserve their original case as reported by DuckDB.
         if (upper.startsWith("LIST(") || upper.endsWith("[]")) {
-            return parseListType(upper);
+            return parseListType(trimmed);
         }
 
-        // Handle MAP types: MAP(VARCHAR, INTEGER)
+        // Handle MAP types: MAP(VARCHAR, INTEGER). Original case preserved
+        // for the recursive descent (matters when the value type is a STRUCT).
         if (upper.startsWith("MAP(")) {
-            return parseMapType(upper);
+            return parseMapType(trimmed);
         }
 
-        // Handle STRUCT types: STRUCT(name VARCHAR, age INTEGER)
+        // Handle STRUCT types: STRUCT(name VARCHAR, age INTEGER). Original
+        // case preserved so field names round-trip correctly.
         if (upper.startsWith("STRUCT(")) {
-            return parseStructType(upper);
+            return parseStructType(trimmed);
         }
 
         // Normalize: uppercase and remove size specifiers like VARCHAR(255)
@@ -138,11 +143,12 @@ public class SchemaInferrer {
      */
     private static DataType parseListType(String typeStr) {
         String elementTypeStr;
+        String upper = typeStr.toUpperCase();
 
         if (typeStr.endsWith("[]")) {
             // Format: INTEGER[], VARCHAR[], etc.
             elementTypeStr = typeStr.substring(0, typeStr.length() - 2).trim();
-        } else if (typeStr.startsWith("LIST(") && typeStr.endsWith(")")) {
+        } else if (upper.startsWith("LIST(") && typeStr.endsWith(")")) {
             // Format: LIST(INTEGER), LIST(VARCHAR), etc.
             elementTypeStr = typeStr.substring(5, typeStr.length() - 1).trim();
         } else {
@@ -165,8 +171,8 @@ public class SchemaInferrer {
      * @return the MapType with correct key and value types
      */
     private static DataType parseMapType(String typeStr) {
-        // Extract content between outer MAP( and )
-        if (!typeStr.startsWith("MAP(") || !typeStr.endsWith(")")) {
+        // Extract content between outer MAP( and ) — case-insensitive prefix check.
+        if (!typeStr.toUpperCase().startsWith("MAP(") || !typeStr.endsWith(")")) {
             return new MapType(StringType.get(), StringType.get(), true);
         }
         String inner = typeStr.substring(4, typeStr.length() - 1).trim();
@@ -195,7 +201,9 @@ public class SchemaInferrer {
      * @return the StructType with resolved field types
      */
     private static DataType parseStructType(String typeStr) {
-        if (!typeStr.startsWith("STRUCT(") || !typeStr.endsWith(")")) {
+        // Case-insensitive prefix check — typeStr preserves DuckDB's original
+        // field-name casing so we must not assume it's uppercase here.
+        if (!typeStr.toUpperCase().startsWith("STRUCT(") || !typeStr.endsWith(")")) {
             return StringType.get();
         }
         String inner = typeStr.substring(7, typeStr.length() - 1).trim();

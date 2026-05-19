@@ -259,6 +259,64 @@ public class SchemaInferrerTest extends TestBase {
             assertThat(SchemaInferrer.mapDuckDBType("INTEGER"))
                 .isInstanceOf(IntegerType.class);
         }
+
+        @Test
+        @DisplayName("STRUCT field names preserve original case")
+        void structTypePreservesFieldNameCase() {
+            DataType type = SchemaInferrer.mapDuckDBType(
+                "STRUCT(street VARCHAR, zip VARCHAR)");
+
+            assertThat(type).isInstanceOf(StructType.class);
+            StructType struct = (StructType) type;
+            assertThat(struct.size()).isEqualTo(2);
+            assertThat(struct.fieldAt(0).name()).isEqualTo("street");
+            assertThat(struct.fieldAt(0).dataType()).isInstanceOf(StringType.class);
+            assertThat(struct.fieldAt(1).name()).isEqualTo("zip");
+            assertThat(struct.fieldAt(1).dataType()).isInstanceOf(StringType.class);
+        }
+
+        @Test
+        @DisplayName("LIST of STRUCT preserves inner field name case")
+        void nestedListOfStructPreservesFieldNameCase() {
+            DataType type = SchemaInferrer.mapDuckDBType(
+                "LIST(STRUCT(street VARCHAR, zip VARCHAR))");
+
+            assertThat(type).isInstanceOf(ArrayType.class);
+            ArrayType array = (ArrayType) type;
+            assertThat(array.elementType()).isInstanceOf(StructType.class);
+            StructType inner = (StructType) array.elementType();
+            assertThat(inner.size()).isEqualTo(2);
+            assertThat(inner.fieldAt(0).name()).isEqualTo("street");
+            assertThat(inner.fieldAt(1).name()).isEqualTo("zip");
+        }
+
+        @Test
+        @DisplayName("MAP value STRUCT preserves inner field name case")
+        void nestedMapValueStructPreservesFieldNameCase() {
+            DataType type = SchemaInferrer.mapDuckDBType(
+                "MAP(VARCHAR, STRUCT(street VARCHAR, zip VARCHAR))");
+
+            assertThat(type).isInstanceOf(MapType.class);
+            MapType map = (MapType) type;
+            assertThat(map.keyType()).isInstanceOf(StringType.class);
+            assertThat(map.valueType()).isInstanceOf(StructType.class);
+            StructType valueStruct = (StructType) map.valueType();
+            assertThat(valueStruct.size()).isEqualTo(2);
+            assertThat(valueStruct.fieldAt(0).name()).isEqualTo("street");
+            assertThat(valueStruct.fieldAt(1).name()).isEqualTo("zip");
+        }
+
+        @Test
+        @DisplayName("STRUCT keyword dispatch is case-insensitive")
+        void structKeywordCaseInsensitive() {
+            DataType type = SchemaInferrer.mapDuckDBType("struct(name VARCHAR)");
+
+            assertThat(type).isInstanceOf(StructType.class);
+            StructType struct = (StructType) type;
+            assertThat(struct.size()).isEqualTo(1);
+            assertThat(struct.fieldAt(0).name()).isEqualTo("name");
+            assertThat(struct.fieldAt(0).dataType()).isInstanceOf(StringType.class);
+        }
     }
 
     @Nested
