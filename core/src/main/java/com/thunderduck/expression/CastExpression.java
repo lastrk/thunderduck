@@ -94,6 +94,36 @@ public final class CastExpression implements Expression {
         return generateCastSQL(innerSQL, expression, targetType);
     }
 
+    /**
+     * Returns the Spark-style SQL representation without the strict-mode
+     * {@code TRUNC} / {@code CAST(... AS DOUBLE)} wrappers that {@link #toSQL()}
+     * emits to match Spark's truncation-toward-zero integer casts at runtime.
+     *
+     * <p>Used to build column names that match Spark's naming convention. Spark
+     * renders a cast as {@code CAST(<inner> AS <TYPE>)} -- never as
+     * {@code CAST(TRUNC(CAST(<inner> AS DOUBLE)) AS <TYPE>)}. Letting the
+     * runtime form leak into column names breaks downstream reads, because
+     * DuckDB's {@code COPY ... TO ... (FORMAT PARQUET)} uses the projection
+     * alias as the parquet column name. A subsequent reader that selects by
+     * the user's logical column name can't find it any more, and DuckDB's
+     * binder falls back to the lateral SELECT alias defined at the same
+     * position -- producing the misleading
+     * {@code "Column X referenced that exists in the SELECT clause"} error.
+     *
+     * @return the native CAST SQL string matching Spark's column-naming output
+     */
+    public String toSparkSQL() {
+        String innerSQL;
+        if (expression instanceof BinaryExpression bin) {
+            innerSQL = bin.toSparkSQL();
+        } else if (expression instanceof CastExpression cast) {
+            innerSQL = cast.toSparkSQL();
+        } else {
+            innerSQL = expression.toSQL();
+        }
+        return String.format("CAST(%s AS %s)", innerSQL, resolveDuckDBTypeName(targetType));
+    }
+
     /** How TRUNC should be applied for an integral cast. */
     private enum TruncMode {
         /** No TRUNC needed (source is already integral, boolean, date, etc.) */

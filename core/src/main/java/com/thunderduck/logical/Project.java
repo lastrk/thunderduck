@@ -258,6 +258,18 @@ public final class Project extends LogicalPlan {
             return normalizeTypeCaseInColumnName(sql);
         }
 
+        // For CastExpression, use toSparkSQL() to avoid the strict-mode
+        // TRUNC / CAST AS DOUBLE wrappers (a runtime-only Spark-truncation shim)
+        // bleeding into column names. Spark renders a cast as
+        // "CAST(<inner> AS <TYPE>)", and we must match that -- otherwise an
+        // unaliased cast in a write path becomes a parquet column literally
+        // named e.g. "CAST(TRUNC(CAST(l_linenumber AS DOUBLE)) AS LONG)",
+        // which downstream readers cannot resolve by the user's logical name.
+        if (expr instanceof com.thunderduck.expression.CastExpression castExpr) {
+            String sql = castExpr.toSparkSQL();
+            return normalizeTypeCaseInColumnName(sql);
+        }
+
         // For other expressions, generate SQL and normalize CAST type names to uppercase
         // to match Spark's convention (e.g., DECIMAL not decimal).
         String sql = expr.toSQL();
