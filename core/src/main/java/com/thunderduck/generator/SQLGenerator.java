@@ -1184,6 +1184,14 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
     /**
      * Visits a WithColumns node (add/replace columns).
      * Generates SQL that preserves column order when replacing existing columns.
+     *
+     * <p>New columns (names not present in the child schema) are projected
+     * inside an inner subquery so their expressions resolve against the child
+     * schema, never against in-flight aliases in the outer SELECT. This
+     * matches Spark's withColumns semantics (every reference resolves against
+     * the input schema) and avoids DuckDB's forward-alias-rejection rule
+     * when a new-column expression references a name that another new-column
+     * entry also defines.
      */
     private void visitWithColumns(WithColumns plan) {
         // Get child schema for column ordering and type-aware SQL generation
@@ -1212,10 +1220,20 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
             childColumnNames.add(field.name());
         }
 
+        // Collect new-column indices (in declared order) for inner-subquery projection
+        List<Integer> newColumnIndices = new ArrayList<>();
+        for (int i = 0; i < plan.columnNames().size(); i++) {
+            if (!childColumnNames.contains(plan.columnNames().get(i))) {
+                newColumnIndices.add(i);
+            }
+        }
+
         sql.append("SELECT ");
         boolean first = true;
 
-        // Iterate through child columns IN ORDER to preserve column positions
+        // Iterate through child columns IN ORDER to preserve column positions.
+        // Modified-in-place columns keep their expression in the OUTER SELECT
+        // (their expressions only ever reference original child columns).
         for (StructField field : childSchema.fields()) {
             if (!first) sql.append(", ");
             first = false;
@@ -1232,23 +1250,38 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
             }
         }
 
-        // Add any NEW columns (columns not in child schema) at end
-        for (int i = 0; i < plan.columnNames().size(); i++) {
-            String name = plan.columnNames().get(i);
-            if (!childColumnNames.contains(name)) {
-                // This is a new column, not a replacement
-                if (!first) sql.append(", ");
-                first = false;
-                Expression expr = plan.columnExpressions().get(i);
-                String exprSQL = generateExpressionWithCast(expr, childSchema);
-                sql.append(exprSQL).append(" AS ").append(SQLQuoting.quoteIdentifier(name));
-            }
+        // Reference NEW columns by name at the outer SELECT; they are produced
+        // by the inner subquery below, so each is a real binding by the time
+        // this SELECT runs (no forward-alias trap).
+        for (int idx : newColumnIndices) {
+            if (!first) sql.append(", ");
+            first = false;
+            sql.append(SQLQuoting.quoteIdentifier(plan.columnNames().get(idx)));
         }
 
         sql.append(" FROM (");
-        subqueryDepth++;
-        visit(plan.child());
-        subqueryDepth--;
+        if (newColumnIndices.isEmpty()) {
+            // No new columns -- preserve the historical single-subquery shape.
+            subqueryDepth++;
+            visit(plan.child());
+            subqueryDepth--;
+        } else {
+            // Project new columns inside an extra inner subquery so their
+            // expressions bind against the child's schema (Spark semantics)
+            // and become real columns before the outer SELECT runs.
+            sql.append("SELECT *");
+            for (int idx : newColumnIndices) {
+                Expression expr = plan.columnExpressions().get(idx);
+                String exprSQL = generateExpressionWithCast(expr, childSchema);
+                sql.append(", ").append(exprSQL).append(" AS ")
+                   .append(SQLQuoting.quoteIdentifier(plan.columnNames().get(idx)));
+            }
+            sql.append(" FROM (");
+            subqueryDepth++;
+            visit(plan.child());
+            subqueryDepth--;
+            sql.append(") AS _withcol_inner");
+        }
         sql.append(") AS _withcol_subquery");
     }
 
@@ -1285,27 +1318,55 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
     /**
      * Legacy COLUMNS()-based approach for WithColumns when schema is unavailable.
      * This places modified columns at the end but works without schema information.
+     *
+     * <p>Without a child schema we can't tell which entries are replacements
+     * vs brand-new columns, so we conservatively project every entry's
+     * expression inside an inner subquery under a synthetic alias
+     * ({@code __wc_<i>}). The outer SELECT then filters the originals via
+     * {@code COLUMNS(c -> c NOT IN (...))} and re-aliases the synthetics to
+     * their user-facing names. This guarantees each entry's expression binds
+     * against the child schema (Spark semantics) and avoids DuckDB's
+     * forward-alias-rejection rule when one entry references another entry's
+     * not-yet-defined alias.
      */
     private void visitWithColumnsLegacy(WithColumns plan, StructType childSchema) {
+        int n = plan.columnNames().size();
+
+        // Outer SELECT: drop the to-be-overwritten user names AND the
+        // synthetic placeholders, then re-alias synthetics to user names.
         sql.append("SELECT COLUMNS(c -> c NOT IN (");
-        for (int i = 0; i < plan.columnNames().size(); i++) {
+        for (int i = 0; i < n; i++) {
             if (i > 0) sql.append(", ");
             sql.append("'").append(plan.columnNames().get(i).replace("'", "''")).append("'");
         }
-        sql.append(")), ");
+        for (int i = 0; i < n; i++) {
+            sql.append(", '__wc_").append(i).append("'");
+        }
+        sql.append("))");
 
-        for (int i = 0; i < plan.columnNames().size(); i++) {
-            if (i > 0) sql.append(", ");
-            Expression expr = plan.columnExpressions().get(i);
-            String exprSQL = generateExpressionWithCast(expr, childSchema);
-            sql.append(exprSQL).append(" AS ").append(SQLQuoting.quoteIdentifier(plan.columnNames().get(i)));
+        for (int i = 0; i < n; i++) {
+            sql.append(", __wc_").append(i)
+               .append(" AS ")
+               .append(SQLQuoting.quoteIdentifier(plan.columnNames().get(i)));
         }
 
+        // Inner subquery: compute every entry's expression against the child
+        // schema, under a synthetic alias to avoid colliding with retained
+        // child columns. References between entries that DO resolve against
+        // the child still work; references to other entries' aliases (which
+        // Spark would reject at analysis time anyway) surface as a clean
+        // "column not found" rather than a forward-alias binder error.
+        sql.append(" FROM (SELECT *");
+        for (int i = 0; i < n; i++) {
+            Expression expr = plan.columnExpressions().get(i);
+            String exprSQL = generateExpressionWithCast(expr, childSchema);
+            sql.append(", ").append(exprSQL).append(" AS __wc_").append(i);
+        }
         sql.append(" FROM (");
         subqueryDepth++;
         visit(plan.child());
         subqueryDepth--;
-        sql.append(") AS _withcol_subquery");
+        sql.append(") AS _withcol_inner) AS _withcol_subquery");
     }
 
     /**
