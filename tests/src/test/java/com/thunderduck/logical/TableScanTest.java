@@ -4,6 +4,8 @@ import com.thunderduck.test.TestBase;
 import com.thunderduck.test.TestCategories;
 import com.thunderduck.generator.SQLGenerator;
 
+import java.util.Map;
+
 import org.junit.jupiter.api.*;
 import static org.assertj.core.api.Assertions.*;
 
@@ -69,6 +71,53 @@ public class TableScanTest extends TestBase {
                 TableScan.TableFormat.DELTA, null);
             String sql = scan.toSQL(generator);
             assertThat(sql).contains("delta_scan('s3://bucket/delta-table')");
+        }
+
+        @Test
+        @DisplayName("Delta with version option emits unquoted numeric version")
+        void testDeltaWithVersion() {
+            var scan = new TableScan("s3://bucket/delta-table",
+                TableScan.TableFormat.DELTA,
+                Map.of("version", "42"),
+                null);
+            String sql = scan.toSQL(generator);
+            assertThat(sql).isEqualTo(
+                "SELECT * FROM delta_scan('s3://bucket/delta-table', version => 42)");
+        }
+
+        @Test
+        @DisplayName("Delta with timestamp option emits quoted ISO-8601 literal")
+        void testDeltaWithTimestamp() {
+            var scan = new TableScan("/data/delta-table",
+                TableScan.TableFormat.DELTA,
+                Map.of("timestamp", "2025-10-14T10:00:00Z"),
+                null);
+            String sql = scan.toSQL(generator);
+            assertThat(sql).isEqualTo(
+                "SELECT * FROM delta_scan('/data/delta-table', timestamp => '2025-10-14T10:00:00Z')");
+        }
+
+        @Test
+        @DisplayName("Delta with empty options is identical to no-options form")
+        void testDeltaWithEmptyOptions() {
+            var scan = new TableScan("/tmp/delta-table",
+                TableScan.TableFormat.DELTA,
+                Map.of("version", "", "timestamp", ""),
+                null);
+            String sql = scan.toSQL(generator);
+            assertThat(sql).isEqualTo("SELECT * FROM delta_scan('/tmp/delta-table')");
+        }
+
+        @Test
+        @DisplayName("Delta with both version+timestamp prefers version (mutex enforced upstream)")
+        void testDeltaVersionTakesPrecedenceOverTimestamp() {
+            var scan = new TableScan("/tmp/delta-table",
+                TableScan.TableFormat.DELTA,
+                Map.of("version", "7", "timestamp", "2025-10-14T10:00:00Z"),
+                null);
+            String sql = scan.toSQL(generator);
+            assertThat(sql).contains("version => 7");
+            assertThat(sql).doesNotContain("timestamp =>");
         }
 
         @Test

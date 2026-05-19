@@ -10,6 +10,7 @@ import com.thunderduck.logical.LocalDataRelation;
 import com.thunderduck.logical.RangeRelation;
 import com.thunderduck.generator.SQLQuoting;
 import com.thunderduck.generator.SQLGenerator;
+import com.thunderduck.io.DeltaLakeReader;
 import com.thunderduck.connect.service.StatisticsOperationHandler;
 import com.thunderduck.connect.util.PathSchemeNormalizer;
 import com.thunderduck.schema.SchemaInferrer;
@@ -43,12 +44,13 @@ public class RelationConverter {
     private final ExpressionConverter expressionConverter;
     private final SchemaInferrer schemaInferrer;
     private final Map<String, StructType> viewSchemas;
+    private final com.thunderduck.connect.session.DeltaAttachManager deltaAttachManager;
 
     /**
      * Creates a RelationConverter without schema inference capability.
      */
     public RelationConverter(ExpressionConverter expressionConverter) {
-        this(expressionConverter, null, Collections.emptyMap());
+        this(expressionConverter, null, Collections.emptyMap(), null);
     }
 
     /**
@@ -58,7 +60,7 @@ public class RelationConverter {
      * @param schemaInferrer the schema inferrer (nullable)
      */
     public RelationConverter(ExpressionConverter expressionConverter, SchemaInferrer schemaInferrer) {
-        this(expressionConverter, schemaInferrer, Collections.emptyMap());
+        this(expressionConverter, schemaInferrer, Collections.emptyMap(), null);
     }
 
     /**
@@ -70,9 +72,27 @@ public class RelationConverter {
      */
     public RelationConverter(ExpressionConverter expressionConverter, SchemaInferrer schemaInferrer,
                              Map<String, StructType> viewSchemas) {
+        this(expressionConverter, schemaInferrer, viewSchemas, null);
+    }
+
+    /**
+     * Creates a RelationConverter with schema inference, view schemas, and a delta
+     * ATTACH manager. The manager is required for Spark Delta time-travel reads
+     * ({@code versionAsOf} / {@code timestampAsOf} options) — non-time-travel delta
+     * reads and all non-delta reads ignore it and work fine with a null manager.
+     *
+     * @param expressionConverter the expression converter
+     * @param schemaInferrer the schema inferrer (nullable)
+     * @param viewSchemas cached schemas from temp view creation (keyed by view name)
+     * @param deltaAttachManager per-session delta ATTACH manager (nullable)
+     */
+    public RelationConverter(ExpressionConverter expressionConverter, SchemaInferrer schemaInferrer,
+                             Map<String, StructType> viewSchemas,
+                             com.thunderduck.connect.session.DeltaAttachManager deltaAttachManager) {
         this.expressionConverter = expressionConverter;
         this.schemaInferrer = schemaInferrer;
         this.viewSchemas = viewSchemas != null ? viewSchemas : Collections.emptyMap();
+        this.deltaAttachManager = deltaAttachManager;
     }
 
     /**
@@ -204,37 +224,8 @@ public class RelationConverter {
             // behavior so .format("PARQUET") doesn't surface as "Unsupported data
             // source format: PARQUET".
             if ("parquet".equalsIgnoreCase(format) || format == null || format.isEmpty()) {
-                Map<String, String> options = dataSource.getOptionsMap();
-
-                // Get the path from options or paths list (PySpark uses various methods)
-                String path = null;
-
-                // Method 1: Check paths list first (most common for read.parquet())
-                if (dataSource.getPathsCount() > 0) {
-                    path = dataSource.getPaths(0);
-                    logger.debug("Got path from paths list: {}", path);
-                }
-
-                // Method 2: Check options map
-                if (path == null || path.isEmpty()) {
-                    path = options.get("path");
-                    if (path != null && !path.isEmpty()) {
-                        logger.debug("Got path from options['path']: {}", path);
-                    }
-                }
-
-                // Method 3: Check paths option
-                if (path == null || path.isEmpty()) {
-                    String pathsOption = options.get("paths");
-                    if (pathsOption != null && !pathsOption.isEmpty()) {
-                        path = pathsOption.split(",")[0].trim();
-                        logger.debug("Got path from options['paths']: {}", path);
-                    }
-                }
-
-                if (path == null || path.isEmpty()) {
-                    logger.error("No path found. Options: {}, Paths count: {}",
-                        options, dataSource.getPathsCount());
+                String path = extractFirstPath(dataSource);
+                if (path == null) {
                     throw new PlanConversionException("No path specified for parquet read");
                 }
 
@@ -244,6 +235,88 @@ public class RelationConverter {
                 logger.debug("Creating TableScan for parquet: {}", path);
                 StructType schema = inferParquetSchema(path);
                 return new TableScan(path, TableScan.TableFormat.PARQUET, schema);
+            }
+
+            // Handle delta lake tables via the DuckDB delta extension. Spark exposes
+            // time travel through the data source options "versionAsOf" (long) and
+            // "timestampAsOf" (ISO-8601 string); at most one may be set.
+            if ("delta".equals(format)) {
+                String path = extractFirstPath(dataSource);
+                if (path == null) {
+                    throw new PlanConversionException("No path specified for delta read");
+                }
+
+                Map<String, String> options = dataSource.getOptionsMap();
+                DeltaLakeReader reader = new DeltaLakeReader(path);
+
+                String versionAsOf = options.get("versionAsOf");
+                String timestampAsOf = options.get("timestampAsOf");
+                if (versionAsOf != null && !versionAsOf.isEmpty()
+                    && timestampAsOf != null && !timestampAsOf.isEmpty()) {
+                    throw new PlanConversionException(
+                        "Cannot specify both versionAsOf and timestampAsOf for delta read");
+                }
+                if (versionAsOf != null && !versionAsOf.isEmpty()) {
+                    try {
+                        reader.atVersion(Long.parseLong(versionAsOf.trim()));
+                    } catch (NumberFormatException e) {
+                        throw new PlanConversionException(
+                            "versionAsOf must be a non-negative integer, got: " + versionAsOf, e);
+                    }
+                } else if (timestampAsOf != null && !timestampAsOf.isEmpty()) {
+                    reader.atTimestamp(timestampAsOf);
+                }
+
+                // Time-travel reads (versionAsOf / timestampAsOf) need the ATTACH path
+                // because the bundled duckdb_delta extension does not honor `version` /
+                // `timestamp` named params on delta_scan. Non-time-travel reads keep the
+                // simpler delta_scan('path') form.
+                //
+                // timestampAsOf: the current snapshot (lastrk/duckdb-delta@c58868e) accepts
+                // `(TYPE DELTA, TIMESTAMP '...')` syntactically but silently ignores it —
+                // SELECT against the attached table returns the latest snapshot regardless.
+                // Rather than return silently-wrong results, refuse the request until a
+                // newer snapshot wires it through (delta-kernel-rs supports it; the
+                // extension's ATTACH binder doesn't yet thread the option down).
+                if (timestampAsOf != null && !timestampAsOf.isEmpty()) {
+                    throw new PlanConversionException(
+                        "timestampAsOf is not yet honored by the bundled duckdb_delta snapshot "
+                        + "(c58868e) — the option is silently dropped, returning the latest "
+                        + "snapshot instead. Use versionAsOf for now, or wait for a newer "
+                        + "snapshot release.");
+                }
+                boolean hasTimeTravel =
+                    (versionAsOf != null && !versionAsOf.isEmpty());
+                if (hasTimeTravel) {
+                    if (deltaAttachManager == null) {
+                        throw new PlanConversionException(
+                            "Delta time travel requires a session-scoped DeltaAttachManager, "
+                            + "but none was provided to RelationConverter. This is a wiring bug.");
+                    }
+                    try {
+                        String alias = deltaAttachManager.attachAndGetAlias(
+                            path,
+                            reader.version(),
+                            reader.timestamp());
+                        String tableRef = com.thunderduck.connect.session.DeltaAttachManager
+                            .tableRef(alias);
+                        StructType schema = inferAttachedDeltaSchema(tableRef);
+                        logger.debug("Creating TableScan for delta time-travel: alias={}, tableRef={}",
+                            alias, tableRef);
+                        return new TableScan(tableRef, TableScan.TableFormat.TABLE, schema);
+                    } catch (java.sql.SQLException e) {
+                        throw new PlanConversionException(
+                            "Failed to ATTACH delta table at " + path + " (version=" + versionAsOf
+                            + ", timestamp=" + timestampAsOf + "): " + e.getMessage(), e);
+                    }
+                }
+
+                StructType schema = inferDeltaSchema(reader);
+                if (schema != null) {
+                    reader.withSchema(schema);
+                }
+                logger.debug("Creating TableScan for delta: {}", reader);
+                return reader.toTableScan();
             }
 
             // Add support for other formats as needed
@@ -258,6 +331,44 @@ public class RelationConverter {
         } else {
             throw new PlanConversionException("Read relation must have either data_source or named_table");
         }
+    }
+
+    /**
+     * Extracts the first usable path from a Read.DataSource, checking the three places
+     * PySpark may stash it: the explicit paths list, options["path"], and options["paths"]
+     * (a comma-separated form). Returns null if none yield a non-empty value. Callers
+     * are responsible for raising a format-specific error message.
+     */
+    private String extractFirstPath(Read.DataSource dataSource) {
+        Map<String, String> options = dataSource.getOptionsMap();
+        String path = null;
+
+        if (dataSource.getPathsCount() > 0) {
+            path = dataSource.getPaths(0);
+            logger.debug("Got path from paths list: {}", path);
+        }
+
+        if (path == null || path.isEmpty()) {
+            path = options.get("path");
+            if (path != null && !path.isEmpty()) {
+                logger.debug("Got path from options['path']: {}", path);
+            }
+        }
+
+        if (path == null || path.isEmpty()) {
+            String pathsOption = options.get("paths");
+            if (pathsOption != null && !pathsOption.isEmpty()) {
+                path = pathsOption.split(",")[0].trim();
+                logger.debug("Got path from options['paths']: {}", path);
+            }
+        }
+
+        if (path == null || path.isEmpty()) {
+            logger.error("No path found. Options: {}, Paths count: {}",
+                options, dataSource.getPathsCount());
+            return null;
+        }
+        return path;
     }
 
     /**
@@ -2388,6 +2499,66 @@ public class RelationConverter {
             return schema;
         } catch (Exception e) {
             logger.warn("Failed to infer schema for table {}: {}", tableName, e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Infers the schema of a Delta Lake table using DuckDB's DESCRIBE on delta_scan(...).
+     * Reuses {@link DeltaLakeReader#toSQL()} so the time-travel options used for
+     * inference match exactly what the eventual TableScan will emit at execution time.
+     *
+     * @param reader the configured DeltaLakeReader (path + optional version/timestamp)
+     * @return the inferred schema, or null if schema inference is unavailable
+     */
+    private StructType inferDeltaSchema(DeltaLakeReader reader) {
+        if (schemaInferrer == null) {
+            logger.debug("Schema inferrer not available, returning null schema for delta: {}",
+                reader.tablePath());
+            return null;
+        }
+
+        try {
+            String sql = "SELECT * FROM " + reader.toSQL();
+            StructType schema = schemaInferrer.inferSchema(sql);
+            // Spark treats all source columns as nullable=true when reading delta files,
+            // mirroring the parquet treatment above.
+            schema = schema.withAllNullable();
+            logger.debug("Inferred schema for delta {}: {}", reader.tablePath(), schema);
+            return schema;
+        } catch (Exception e) {
+            logger.warn("Failed to infer schema for delta {}: {}",
+                reader.tablePath(), e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Infers the schema of a delta table that's already been ATTACHed (via
+     * {@link com.thunderduck.connect.session.DeltaAttachManager}) — used by the
+     * time-travel read path. Caller passes the fully-qualified table reference
+     * produced by {@code DeltaAttachManager.tableRef(alias)}. Same nullability
+     * convention as {@link #inferDeltaSchema}: forces all fields nullable to
+     * match Spark's read-time behavior.
+     *
+     * @param tableRef e.g. {@code thdck_delta_a1b2c3d4.main.thdck_delta_a1b2c3d4}
+     * @return inferred schema, or null if schema inference is unavailable
+     */
+    private StructType inferAttachedDeltaSchema(String tableRef) {
+        if (schemaInferrer == null) {
+            logger.debug("Schema inferrer not available, returning null schema for attached delta: {}",
+                tableRef);
+            return null;
+        }
+
+        try {
+            StructType schema = schemaInferrer.inferSchema("SELECT * FROM " + tableRef);
+            schema = schema.withAllNullable();
+            logger.debug("Inferred schema for attached delta {}: {}", tableRef, schema);
+            return schema;
+        } catch (Exception e) {
+            logger.warn("Failed to infer schema for attached delta {}: {}",
+                tableRef, e.getMessage());
             return null;
         }
     }

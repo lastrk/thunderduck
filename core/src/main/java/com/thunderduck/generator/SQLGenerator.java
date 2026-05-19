@@ -1007,18 +1007,13 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
     }
 
     /**
-     * Visits a TableScan node (FROM clause).
+     * Visits a TableScan node (FROM clause). Delegates the inner table-function
+     * expression to {@link TableScan#tableExprSQL()} so the options map (e.g. delta
+     * time travel) is honored — keeping this path in lockstep with TableScan.toSQL
+     * and getDirectlyAliasableSource.
      */
     private void visitTableScan(TableScan plan) {
-        String source = plan.source();
-        TableScan.TableFormat format = plan.format();
-
-        sql.append(switch (format) {
-            case TABLE   -> "SELECT * FROM " + quoteIdentifier(source);
-            case PARQUET -> "SELECT * FROM read_parquet(" + quoteFilePath(source) + ")";
-            case DELTA   -> "SELECT * FROM delta_scan(" + quoteFilePath(source) + ")";
-            case ICEBERG -> "SELECT * FROM iceberg_scan(" + quoteFilePath(source) + ")";
-        });
+        sql.append("SELECT * FROM ").append(plan.tableExprSQL());
     }
 
     /**
@@ -3092,13 +3087,7 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
         if (!(plan instanceof TableScan scan)) {
             return null;
         }
-        String source = scan.source();
-        return switch (scan.format()) {
-            case TABLE   -> quoteIdentifier(source);
-            case PARQUET -> "read_parquet(" + quoteFilePath(source) + ")";
-            case DELTA   -> "delta_scan(" + quoteFilePath(source) + ")";
-            case ICEBERG -> "iceberg_scan(" + quoteFilePath(source) + ")";
-        };
+        return scan.tableExprSQL();
     }
 
     /**
@@ -4296,5 +4285,20 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
                 return "VerbatimSQL(" + sql + ")";
             }
         };
+    }
+
+    /**
+     * Generates SQL for a save command.
+     *
+     * <p>Dispatches on the sealed SaveCommand hierarchy to the appropriate
+     * visitor method.
+     *
+     * @param command the save command to translate
+     * @return the generated DuckDB SQL string
+     * @throws NullPointerException if command is null
+     */
+    public String generate(SaveCommand command) {
+        Objects.requireNonNull(command, "command must not be null");
+        return command.toSQL(this);
     }
 }

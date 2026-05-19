@@ -48,6 +48,8 @@ public class Session implements AutoCloseable {
     private final Map<String, LogicalPlan> tempViews;
     private final Map<String, StructType> viewSchemas = new ConcurrentHashMap<>();
     private volatile boolean closed = false;
+    // Per-session ATTACH manager for delta-time-travel reads, lazily initialized.
+    private volatile DeltaAttachManager deltaAttachManager;
 
     // Cached executors - created lazily, shared across all operations in this session
     private volatile BufferAllocator sharedAllocator;
@@ -149,6 +151,34 @@ public class Session implements AutoCloseable {
             throw new IllegalStateException("Session is closed: " + sessionId);
         }
         return runtime;
+    }
+
+    /**
+     * Returns the per-session {@link DeltaAttachManager}, initialized lazily on
+     * first use. Used by {@code RelationConverter} when planning a delta read
+     * with a {@code versionAsOf} / {@code timestampAsOf} option, since the
+     * bundled {@code duckdb_delta} extension exposes time travel only via
+     * {@code ATTACH '...' (TYPE DELTA, VERSION N)}, not via {@code delta_scan}
+     * named params.
+     *
+     * @return the manager
+     * @throws IllegalStateException if session is closed
+     */
+    public DeltaAttachManager getDeltaAttachManager() {
+        if (closed) {
+            throw new IllegalStateException("Session is closed: " + sessionId);
+        }
+        DeltaAttachManager local = deltaAttachManager;
+        if (local == null) {
+            synchronized (this) {
+                local = deltaAttachManager;
+                if (local == null) {
+                    local = new DeltaAttachManager(runtime.getConnection(), sessionId);
+                    deltaAttachManager = local;
+                }
+            }
+        }
+        return local;
     }
 
     /**
@@ -399,6 +429,18 @@ public class Session implements AutoCloseable {
         // Clear temp views and cached schemas
         tempViews.clear();
         viewSchemas.clear();
+
+        // DETACH any delta databases this session attached for time-travel reads.
+        // Has to happen before runtime.close() — afterwards the connection is gone.
+        if (deltaAttachManager != null) {
+            try {
+                deltaAttachManager.detachAll();
+            } catch (Exception e) {
+                logger.warn("Error detaching delta databases for session {}: {}",
+                    sessionId, e.getMessage());
+            }
+            deltaAttachManager = null;
+        }
 
         // Close cached executors (must be closed before allocator and runtime)
         if (cachedStreamingExecutor != null) {

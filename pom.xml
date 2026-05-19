@@ -28,6 +28,18 @@
         <extension.duckdb.version>v1.5.2</extension.duckdb.version>
         <extension.name>thdck_spark_funcs</extension.name>
         <extension.base.url>https://github.com/${extension.repo}/releases/download/${extension.tag}</extension.base.url>
+
+        <!-- DuckDB Delta extension — Nubank-controlled snapshot build of
+             upstream duckdb/duckdb-delta `main`, published from the public
+             lastrk/duckdb-delta fork's SnapshotRelease.yml workflow.
+             Tag format: snapshot-<short-sha>-build<N>. Assets are named
+             delta-<platform>.duckdb_extension; we rename to duckdb_delta.* on
+             download so the bundle name doesn't collide with the community
+             `delta` extension that DuckDBRuntime's loadCommunityExtensions
+             would otherwise pick up from THUNDERDUCK_EXTENSIONS. -->
+        <delta.extension.repo>lastrk/duckdb-delta</delta.extension.repo>
+        <delta.extension.tag>snapshot-d9861a6-build9</delta.extension.tag>
+        <delta.extension.base.url>https://github.com/${delta.extension.repo}/releases/download/${delta.extension.tag}</delta.extension.base.url>
         <arrow.version>18.3.0</arrow.version>
         <spark.version>4.1.1</spark.version>
         <!-- Updated to match Spark 4.1.1 for binary compatibility -->
@@ -358,11 +370,48 @@
                                              verbose="true"
                                              retries="3"/>
 
-                                        <!-- Verify at least one binary was downloaded -->
+                                        <echo message="Downloading delta extension binaries from ${delta.extension.base.url}"/>
+
+                                        <!-- DuckDB Delta extension — same 4 platforms, downloaded from
+                                             lastrk/duckdb-delta snapshot release. The on-disk filename
+                                             must remain `delta.duckdb_extension` because DuckDB derives
+                                             the expected LOAD entrypoint function name from the filename
+                                             stem (looks for `delta_duckdb_cpp_init`). Renaming to anything
+                                             else breaks LOAD with an entrypoint-not-found error. -->
+
+                                        <get src="${delta.extension.base.url}/delta-linux_amd64.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/delta.duckdb_extension"
+                                             skipexisting="true"
+                                             verbose="true"
+                                             retries="3"/>
+
+                                        <get src="${delta.extension.base.url}/delta-linux_arm64.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_arm64/delta.duckdb_extension"
+                                             skipexisting="true"
+                                             verbose="true"
+                                             retries="3"/>
+
+                                        <get src="${delta.extension.base.url}/delta-osx_amd64.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_amd64/delta.duckdb_extension"
+                                             skipexisting="true"
+                                             verbose="true"
+                                             retries="3"/>
+
+                                        <get src="${delta.extension.base.url}/delta-osx_arm64.duckdb_extension"
+                                             dest="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/osx_arm64/delta.duckdb_extension"
+                                             skipexisting="true"
+                                             verbose="true"
+                                             retries="3"/>
+
+                                        <!-- Verify at least one binary from each extension was downloaded -->
                                         <available file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/${extension.name}.duckdb_extension"
                                                   property="extension.downloaded"/>
                                         <fail unless="extension.downloaded"
                                               message="Extension download failed. Verify network access and that release tag ${extension.tag} exists at ${extension.base.url}."/>
+                                        <available file="${maven.multiModuleProjectDirectory}/core/src/main/resources/extensions/linux_amd64/delta.duckdb_extension"
+                                                  property="delta.extension.downloaded"/>
+                                        <fail unless="delta.extension.downloaded"
+                                              message="Delta extension download failed. Verify network access and that release tag ${delta.extension.tag} exists at ${delta.extension.base.url}."/>
 
                                         <echo message="Extension binaries downloaded for all platforms into core/src/main/resources/extensions/"/>
                                     </target>

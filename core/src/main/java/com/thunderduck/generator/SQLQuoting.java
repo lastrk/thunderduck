@@ -53,6 +53,34 @@ public class SQLQuoting {
     }
 
     /**
+     * Quotes a dotted identifier ({@code catalog.schema.table}), wrapping each
+     * segment in its own double quotes: {@code "catalog"."schema"."table"}.
+     * If the input has no dots, this returns the same result as
+     * {@link #quoteIdentifier}.
+     *
+     * <p>Use this for table references that may include a catalog and/or
+     * schema prefix — e.g. ATTACHed delta tables addressed as
+     * {@code thdck_delta_X.main.thdck_delta_X}. Passing such a name to
+     * {@link #quoteIdentifier} produces a single quoted identifier
+     * (broken: DuckDB looks for a table whose literal name contains dots).
+     *
+     * @param dottedIdentifier the identifier, possibly dot-separated
+     * @return each segment quoted, joined by dots
+     */
+    public static String quoteDottedIdentifier(String dottedIdentifier) {
+        if (dottedIdentifier == null || dottedIdentifier.isEmpty()) {
+            throw new IllegalArgumentException("Identifier cannot be null or empty");
+        }
+        String[] parts = dottedIdentifier.split("\\.");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            if (i > 0) sb.append('.');
+            sb.append(quoteIdentifier(parts[i]));
+        }
+        return sb.toString();
+    }
+
+    /**
      * Quotes a string literal value.
      *
      * <p>Uses single quotes and escapes internal quotes according to SQL standard.

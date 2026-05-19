@@ -2,6 +2,9 @@ package com.thunderduck.connect.service;
 
 import com.thunderduck.connect.converter.PlanConverter;
 import com.thunderduck.connect.converter.ExpressionConverter;
+import com.thunderduck.connect.converter.PlanConversionException;
+import com.thunderduck.connect.converter.UnsupportedWriteException;
+import com.thunderduck.connect.converter.WriteOperationConverter;
 import com.thunderduck.connect.session.Session;
 import com.thunderduck.connect.session.SessionManager;
 import com.thunderduck.connect.util.PathSchemeNormalizer;
@@ -10,6 +13,7 @@ import com.thunderduck.connect.sql.SQLParameterSubstitution;
 import com.thunderduck.generator.SQLGenerator;
 import com.thunderduck.logical.LogicalPlan;
 import com.thunderduck.logical.RawDDLStatement;
+import com.thunderduck.logical.SaveCommand;
 import com.thunderduck.parser.SparkSQLParser;
 import com.thunderduck.runtime.ArrowBatchIterator;
 import com.thunderduck.runtime.ArrowStreamingExecutor;
@@ -96,7 +100,10 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
      * @return a PlanConverter instance with schema inference capability
      */
     private PlanConverter createPlanConverter(Session session) {
-        return new PlanConverter(session.getRuntime().getConnection(), session.getViewSchemas());
+        return new PlanConverter(
+            session.getRuntime().getConnection(),
+            session.getViewSchemas(),
+            session.getDeltaAttachManager());
     }
 
     /**
@@ -2038,7 +2045,72 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                 return;
             }
 
-            // 2. Get output path (only path writes supported for now)
+            // 2. Try delta path first (Phase 3)
+            WriteOperationConverter deltaConverter = new WriteOperationConverter(
+                createPlanConverter(session).getRelationConverter(),
+                session.getDeltaAttachManager()
+            );
+
+            SaveCommand saveCmd;
+            try {
+                saveCmd = deltaConverter.convert(writeOp);
+            } catch (UnsupportedWriteException e) {
+                responseObserver.onError(Status.UNIMPLEMENTED
+                    .withDescription(e.getMessage())
+                    .asRuntimeException());
+                return;
+            } catch (PlanConversionException e) {
+                responseObserver.onError(Status.INVALID_ARGUMENT
+                    .withDescription("Failed to convert write operation: " + e.getMessage())
+                    .asRuntimeException());
+                return;
+            }
+
+            if (saveCmd != null) {
+                // Delta write path
+                try {
+                    String sql = sqlGenerator.generate(saveCmd);
+                    logger.info("Executing delta write: {}", sql);
+                    QueryExecutor exec = new QueryExecutor(session.getRuntime());
+                    exec.execute(sql);
+                    sendWriteSuccessResponse(session.getSessionId(), responseObserver);
+                    logger.info("Delta write completed");
+                    return;
+                } catch (Exception e) {
+                    String msg = e.getMessage() != null ? e.getMessage() : "";
+                    if (msg.toLowerCase().contains("already exists")) {
+                        logger.warn("Delta write target already exists: {}", msg);
+                        responseObserver.onError(Status.ALREADY_EXISTS
+                            .withDescription("Delta table already exists: " + msg)
+                            .asRuntimeException());
+                        return;
+                    }
+                    logger.error("Delta write failed", e);
+                    responseObserver.onError(Status.INTERNAL
+                        .withDescription("Delta write failed: " + msg)
+                        .asRuntimeException());
+                    return;
+                }
+            }
+
+            // 3. Legacy parquet/csv/json path
+            executeLegacyWrite(writeOp, session, responseObserver);
+
+        } catch (Exception e) {
+            logger.error("WriteOperation failed", e);
+            responseObserver.onError(Status.INTERNAL
+                .withDescription("WriteOperation failed: " + e.getMessage())
+                .asRuntimeException());
+        }
+    }
+
+    /**
+     * Execute a legacy write operation (parquet/csv/json format).
+     */
+    private void executeLegacyWrite(WriteOperation writeOp, Session session,
+                                    StreamObserver<ExecutePlanResponse> responseObserver) {
+        try {
+            // Get output path (only path writes supported)
             String outputPath;
             if (writeOp.hasPath()) {
                 // Spark clients emit Hadoop S3A paths (s3a://...); DuckDB's httpfs
@@ -2056,7 +2128,7 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                 return;
             }
 
-            // 3. Determine format (default to parquet)
+            // Determine format (default to parquet)
             String format = writeOp.hasSource() ? writeOp.getSource().toLowerCase() : "parquet";
             if (!format.equals("parquet") && !format.equals("csv") && !format.equals("json")) {
                 responseObserver.onError(Status.UNIMPLEMENTED
@@ -2065,7 +2137,7 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                 return;
             }
 
-            // 4. Handle SaveMode
+            // Handle SaveMode
             WriteOperation.SaveMode mode = writeOp.getMode();
             boolean fileExists = checkFileExists(outputPath);
 
@@ -2101,12 +2173,12 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                     break;
             }
 
-            // 5. Convert input relation to SQL
+            // Convert input relation to SQL
             LogicalPlan inputPlan = createPlanConverter(session).convertRelation(writeOp.getInput());
             String inputSQL = sqlGenerator.generate(inputPlan);
             logger.debug("WriteOperation input SQL: {}", inputSQL);
 
-            // 6. Build COPY statement
+            // Build COPY statement
             StringBuilder copySQL = new StringBuilder();
             copySQL.append("COPY (").append(inputSQL).append(") TO ");
             copySQL.append(quoteFilePath(outputPath));
@@ -2163,19 +2235,18 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
 
             logger.info("Executing WriteOperation: {}", copySQL);
 
-            // 7. Execute the COPY statement
+            // Execute the COPY statement
             QueryExecutor executor = new QueryExecutor(session.getRuntime());
             executor.execute(copySQL.toString());
 
-            // 8. Return success response
+            // Return success response
             sendWriteSuccessResponse(session.getSessionId(), responseObserver);
             logger.info("✓ WriteOperation completed: {} rows written to {}", "unknown", outputPath);
 
         } catch (Exception e) {
-            logger.error("WriteOperation failed", e);
+            logger.error("Legacy write operation failed", e);
             responseObserver.onError(Status.INTERNAL
                 .withDescription("WriteOperation failed: " + e.getMessage())
-                .withCause(e)
                 .asRuntimeException());
         }
     }

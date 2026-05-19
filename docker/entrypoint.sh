@@ -8,7 +8,7 @@ if [ -n "${THUNDERDUCK_COMPAT_MODE:-}" ]; then
 fi
 
 # Community extensions to auto-load at startup (read by DuckDBRuntime.loadCommunityExtensions)
-export THUNDERDUCK_EXTENSIONS="${THUNDERDUCK_EXTENSIONS:-delta,iceberg,unity_catalog}"
+export THUNDERDUCK_EXTENSIONS="${THUNDERDUCK_EXTENSIONS:-iceberg,unity_catalog}"
 
 exec java \
   -Xmx"${THUNDERDUCK_MEMORY:-4g}" \

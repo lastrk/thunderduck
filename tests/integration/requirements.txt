@@ -7,3 +7,7 @@ grpcio>=1.48.1
 grpcio-status>=1.48.1
 googleapis-common-protos>=1.56.4
 duckdb>=1.4.4
+# delta-rs Python bindings, used for in-process Delta fixture writes in
+# differential tests (avoids round-tripping fixture creation through the
+# reference Spark Connect server).
+deltalake>=0.20.0
