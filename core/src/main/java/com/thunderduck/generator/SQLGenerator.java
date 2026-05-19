@@ -1,5 +1,7 @@
 package com.thunderduck.generator;
 
+import com.thunderduck.diag.DiagSinks;
+import com.thunderduck.diag.JoinPath;
 import com.thunderduck.exception.SQLGenerationException;
 import com.thunderduck.logical.*;
 import com.thunderduck.expression.*;
@@ -78,13 +80,19 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
 
         // Save state for recursive calls or rollback
         int savedLength = sql.length();
-        
+
         if (!isRecursive) {
             // Top-level call: reset all state
             sql.setLength(0);
 
             aliasCounter = 0;
             subqueryDepth = 0;
+
+            // Record compat mode for the diagnostics layer (one-shot per request);
+            // recursive entries skip this so they don't override the top-level read.
+            DiagSinks.current().recordCompatMode(
+                SparkCompatMode.isStrictMode(),
+                SparkCompatMode.isExtensionLoaded());
         }
 
         try {
@@ -518,6 +526,11 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
      * @param planIdToAliasOut optional map to populate with plan_id → alias mappings (may be null)
      */
     private void generateFlatJoinChainWithMapping(Join join, Map<Long, String> planIdToAliasOut) {
+        // Record the flat-chain join path for diagnostics. The recorder collapses
+        // duplicates and transitions to MIXED only when the OTHER path also fires
+        // in the same query (the semi/anti gotcha documented in CLAUDE.md).
+        DiagSinks.current().recordJoinPath(JoinPath.FLAT_CHAIN);
+
         // Collect all joins in the chain
         List<JoinPart> joinParts = new java.util.ArrayList<>();
         LogicalPlan leftmost = collectJoinParts(join, joinParts);
@@ -2688,6 +2701,11 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
      * using EXISTS/NOT EXISTS for proper column alias scoping.
      */
     private void visitJoin(Join plan) {
+        // Record which SQL-generation path is being used for diagnostics. The
+        // transition rule in the recorder collapses recursive entries (NONE -> SINGLE,
+        // SINGLE -> SINGLE stays SINGLE, SINGLE -> FLAT_CHAIN becomes MIXED).
+        DiagSinks.current().recordJoinPath(JoinPath.SINGLE);
+
         // Handle SEMI and ANTI joins differently (using EXISTS/NOT EXISTS)
         if (plan.joinType() == Join.JoinType.LEFT_SEMI ||
             plan.joinType() == Join.JoinType.LEFT_ANTI) {

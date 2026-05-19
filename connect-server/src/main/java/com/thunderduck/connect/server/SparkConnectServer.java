@@ -2,6 +2,8 @@ package com.thunderduck.connect.server;
 
 import com.thunderduck.connect.service.SparkConnectServiceImpl;
 import com.thunderduck.connect.session.SessionManager;
+import com.thunderduck.diag.DiagnosticConfig;
+import com.thunderduck.diag.DiagnosticManager;
 import com.thunderduck.runtime.DuckDBRuntime;
 import com.thunderduck.runtime.SparkCompatMode;
 import io.grpc.Server;
@@ -167,15 +169,33 @@ public class SparkConnectServer {
      */
     public static void main(String[] args) {
         try {
-            // Separate named flags (--strict, --relaxed) from positional args
+            // Separate named flags (--strict, --relaxed, --diag*) from positional args
             List<String> positionalArgs = new ArrayList<>();
             SparkCompatMode.Mode compatMode = null;
 
-            for (String arg : args) {
+            // Diag CLI overrides (null/sentinel == "no override")
+            Boolean cliDiagEnabled = null;
+            String cliDiagDir = null;
+            int cliDiagSample = -1;
+            int cliDiagMax = -1;
+            Boolean cliDiagRedact = null;
+
+            for (int i = 0; i < args.length; i++) {
+                String arg = args[i];
                 if ("--strict".equals(arg)) {
                     compatMode = SparkCompatMode.Mode.STRICT;
                 } else if ("--relaxed".equals(arg)) {
                     compatMode = SparkCompatMode.Mode.RELAXED;
+                } else if ("--diag".equals(arg)) {
+                    cliDiagEnabled = Boolean.TRUE;
+                } else if ("--diag-redact-paths".equals(arg)) {
+                    cliDiagRedact = Boolean.TRUE;
+                } else if ("--diag-dir".equals(arg) && i + 1 < args.length) {
+                    cliDiagDir = args[++i];
+                } else if ("--diag-sample".equals(arg) && i + 1 < args.length) {
+                    cliDiagSample = Integer.parseInt(args[++i]);
+                } else if ("--diag-max".equals(arg) && i + 1 < args.length) {
+                    cliDiagMax = Integer.parseInt(args[++i]);
                 } else {
                     positionalArgs.add(arg);
                 }
@@ -189,6 +209,11 @@ public class SparkConnectServer {
 
             // Configure mode early, before any DuckDBRuntime is created
             SparkCompatMode.configure(compatMode);
+
+            // Initialize diagnostics: env / sysprop first, then layer CLI overrides on top.
+            DiagnosticConfig diagConfig = DiagnosticConfig.fromEnv()
+                .withCliOverrides(cliDiagEnabled, cliDiagDir, cliDiagSample, cliDiagMax, cliDiagRedact);
+            DiagnosticManager.initialize(diagConfig);
 
             // Parse positional args: [port] [sessionTimeoutMs]
             int port = positionalArgs.size() > 0 ? Integer.parseInt(positionalArgs.get(0)) : 15002;
