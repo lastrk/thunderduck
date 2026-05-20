@@ -2,6 +2,7 @@ package com.thunderduck.connect.converter;
 
 import com.thunderduck.logical.*;
 import com.thunderduck.expression.BinaryExpression;
+import com.thunderduck.expression.CastExpression;
 import com.thunderduck.expression.Expression;
 import com.thunderduck.expression.FunctionCall;
 import com.thunderduck.expression.AliasExpression;
@@ -448,6 +449,25 @@ public class RelationConverter {
                 UnresolvedColumn col = (UnresolvedColumn) expr;
                 expressions.add(expr);
                 aliases.add(col.columnName());
+            } else if (expr instanceof CastExpression cast
+                    && cast.expression() instanceof UnresolvedColumn inner) {
+                // Bare CAST over a column reference, e.g.
+                //   df.select(col("c").cast("long"))      // PySpark
+                // PySpark Spark Connect sends this as a Cast proto with NO
+                // surrounding Alias -- relying on Catalyst to auto-name the
+                // column "CAST(c AS T)". When the projection is the input to
+                // a parquet write that name becomes the column on disk, so
+                // downstream `read_parquet(path) -> SELECT c` jobs cannot
+                // find the column by its logical name and DuckDB's binder
+                // emits "Column 'c' referenced that exists in the SELECT
+                // clause - but this column cannot be referenced before it is
+                // defined". Preserving the source column name as the alias
+                // makes the round-trip work; this is a deliberate divergence
+                // from Spark's "CAST(c AS T)" auto-naming (Spark's behavior
+                // is itself a footgun for this exact pattern) and is the
+                // intuitive expectation for `select(col(c).cast(T))`.
+                expressions.add(expr);
+                aliases.add(inner.columnName());
             } else {
                 // Complex expression without alias
                 expressions.add(expr);
