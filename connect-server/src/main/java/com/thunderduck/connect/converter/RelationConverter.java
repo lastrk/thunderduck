@@ -414,6 +414,20 @@ public class RelationConverter {
             input = new SingleRowRelation();
         }
 
+        // Diagnostic: at DEBUG level, log the proto expression kind for each
+        // projection slot. Useful for debugging column-naming / alias-loss
+        // issues -- it tells you whether PySpark wrapped an expression in an
+        // explicit Alias proto or sent a bare expression for Catalyst to bind
+        // by position. Enable by setting the
+        // com.thunderduck.connect.converter logger to DEBUG (the package
+        // default in connect-server/src/main/resources/logback.xml).
+        if (logger.isDebugEnabled()) {
+            for (int i = 0; i < project.getExpressionsCount(); i++) {
+                logger.debug("Project proto[{}]: {}", i,
+                    summarizeProjectExpression(project.getExpressions(i)));
+            }
+        }
+
         // Convert projection expressions and extract aliases
         List<Expression> convertedExpressions = project.getExpressionsList().stream()
                 .map(expressionConverter::convert)
@@ -2702,6 +2716,55 @@ public class RelationConverter {
         );
 
         return new SQLRelation(sql);
+    }
+
+    /**
+     * Builds a single-line, human-readable summary of a Spark Connect Project
+     * expression proto for DEBUG-level diagnostics. The summary identifies the
+     * proto kind ({@code ALIAS}, {@code CAST}, {@code UNRESOLVED_ATTRIBUTE},
+     * {@code UNRESOLVED_FUNCTION}, {@code LITERAL}) and the salient details
+     * needed to debug column-naming / alias-loss issues:
+     *
+     * <ul>
+     *   <li>{@code ALIAS} — the alias names and the inner expression kind.</li>
+     *   <li>{@code CAST} — the inner expression kind. If the inner is an
+     *       {@code UnresolvedAttribute}, its identifier is also surfaced so
+     *       you can tell, e.g.,
+     *       {@code Cast(col("l_linenumber"), Long)} apart from a wrapped
+     *       cast over a deeper expression.</li>
+     *   <li>{@code UNRESOLVED_ATTRIBUTE} — the column identifier.</li>
+     *   <li>{@code UNRESOLVED_FUNCTION} — the function name.</li>
+     *   <li>{@code LITERAL} — the literal kind (no value, to keep the line
+     *       compact).</li>
+     * </ul>
+     *
+     * <p>Other kinds (window functions, sort orders, struct field updates,
+     * etc.) fall through with just the kind name.
+     */
+    // Package-private for unit testing in RelationConverterProjectDiagnosticsTest.
+    static String summarizeProjectExpression(org.apache.spark.connect.proto.Expression e) {
+        StringBuilder sb = new StringBuilder(e.getExprTypeCase().name());
+        if (e.hasAlias()) {
+            org.apache.spark.connect.proto.Expression.Alias alias = e.getAlias();
+            sb.append(" alias.name=").append(alias.getNameList())
+              .append(" inner=").append(alias.getExpr().getExprTypeCase().name());
+        } else if (e.hasCast()) {
+            org.apache.spark.connect.proto.Expression.Cast cast = e.getCast();
+            sb.append(" cast.inner=").append(cast.getExpr().getExprTypeCase().name());
+            if (cast.getExpr().hasUnresolvedAttribute()) {
+                sb.append(" cast.inner.name=")
+                  .append(cast.getExpr().getUnresolvedAttribute().getUnparsedIdentifier());
+            }
+        } else if (e.hasUnresolvedAttribute()) {
+            sb.append(" name=")
+              .append(e.getUnresolvedAttribute().getUnparsedIdentifier());
+        } else if (e.hasUnresolvedFunction()) {
+            sb.append(" func=").append(e.getUnresolvedFunction().getFunctionName());
+        } else if (e.hasLiteral()) {
+            sb.append(" literal.kind=")
+              .append(e.getLiteral().getLiteralTypeCase().name());
+        }
+        return sb.toString();
     }
 
 }
