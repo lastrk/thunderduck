@@ -1,5 +1,8 @@
 package com.thunderduck.connect.converter;
 
+import com.thunderduck.diag.DiagSink;
+import com.thunderduck.diag.DiagSinks;
+import com.thunderduck.diag.TableScanOrigin;
 import com.thunderduck.logical.*;
 import com.thunderduck.expression.BinaryExpression;
 import com.thunderduck.expression.CastExpression;
@@ -94,6 +97,30 @@ public class RelationConverter {
         this.schemaInferrer = schemaInferrer;
         this.viewSchemas = viewSchemas != null ? viewSchemas : Collections.emptyMap();
         this.deltaAttachManager = deltaAttachManager;
+    }
+
+    /**
+     * Pushes a {@code TableScan} to the request-scoped diagnostics layer via the
+     * core {@link DiagSinks} SPI. No-op when no diagnostic context is active.
+     *
+     * <p>Short-circuits on the NOOP sink BEFORE invoking
+     * {@link TableScan#inferSchema()} / {@code toString()} so the zero-cost-when-off
+     * contract holds: when diag is disabled (the common case) this method
+     * performs one volatile read on the thread-local and returns.
+     */
+    private static void recordTableScan(TableScan scan, TableScanOrigin origin) {
+        DiagSink sink = DiagSinks.current();
+        if (sink == DiagSink.NOOP) {
+            return;
+        }
+        StructType schema = scan.inferSchema();
+        String schemaPretty = schema == null ? null : schema.toString();
+        sink.recordTableScan(
+            scan.source(),
+            scan.format().name(),
+            scan.options(),
+            schemaPretty,
+            origin);
     }
 
     /**
@@ -235,7 +262,10 @@ public class RelationConverter {
                 path = resolveParquetPath(path);
                 logger.debug("Creating TableScan for parquet: {}", path);
                 StructType schema = inferParquetSchema(path);
-                return new TableScan(path, TableScan.TableFormat.PARQUET, schema);
+                TableScan scan = new TableScan(path, TableScan.TableFormat.PARQUET, schema);
+                recordTableScan(scan, schema != null
+                    ? TableScanOrigin.PLAN_PROVIDED : TableScanOrigin.UNKNOWN);
+                return scan;
             }
 
             // Handle delta lake tables via the DuckDB delta extension. Spark exposes
@@ -304,7 +334,10 @@ public class RelationConverter {
                         StructType schema = inferAttachedDeltaSchema(tableRef);
                         logger.debug("Creating TableScan for delta time-travel: alias={}, tableRef={}",
                             alias, tableRef);
-                        return new TableScan(tableRef, TableScan.TableFormat.TABLE, schema);
+                        TableScan attachScan = new TableScan(tableRef, TableScan.TableFormat.TABLE, schema);
+                        recordTableScan(attachScan, schema != null
+                            ? TableScanOrigin.DELTA_METADATA : TableScanOrigin.UNKNOWN);
+                        return attachScan;
                     } catch (java.sql.SQLException e) {
                         throw new PlanConversionException(
                             "Failed to ATTACH delta table at " + path + " (version=" + versionAsOf
@@ -317,7 +350,12 @@ public class RelationConverter {
                     reader.withSchema(schema);
                 }
                 logger.debug("Creating TableScan for delta: {}", reader);
-                return reader.toTableScan();
+                LogicalPlan deltaScanPlan = reader.toTableScan();
+                if (deltaScanPlan instanceof TableScan deltaScan) {
+                    recordTableScan(deltaScan, schema != null
+                        ? TableScanOrigin.DELTA_METADATA : TableScanOrigin.UNKNOWN);
+                }
+                return deltaScanPlan;
             }
 
             // Add support for other formats as needed
@@ -328,7 +366,18 @@ public class RelationConverter {
             logger.debug("Creating TableScan for table: {}", tableName);
             // Infer schema from named table if schemaInferrer is available
             StructType schema = inferTableSchema(tableName);
-            return new TableScan(tableName, TableScan.TableFormat.TABLE, schema);
+            TableScan tableScan = new TableScan(tableName, TableScan.TableFormat.TABLE, schema);
+            // For named tables, the schema typically comes from the planner's view-schema
+            // cache or from a DESCRIBE round-trip in SchemaInferrer.inferTableSchema. We
+            // tag DESCRIBE_INFERRED when SchemaInferrer was the source, PLAN_PROVIDED when
+            // the view cache hit, and UNKNOWN when the schema is null.
+            TableScanOrigin origin = schema == null
+                ? TableScanOrigin.UNKNOWN
+                : (viewSchemas.containsKey(tableName)
+                    ? TableScanOrigin.PLAN_PROVIDED
+                    : TableScanOrigin.DESCRIBE_INFERRED);
+            recordTableScan(tableScan, origin);
+            return tableScan;
         } else {
             throw new PlanConversionException("Read relation must have either data_source or named_table");
         }

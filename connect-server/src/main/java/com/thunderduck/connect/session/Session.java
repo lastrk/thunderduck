@@ -487,6 +487,14 @@ public class Session implements AutoCloseable {
         // First close the session and runtime
         close();
 
+        // Free per-session diagnostic state (cap counters, disabled flag).
+        // On-disk files are left in place; operators reap the subdir.
+        try {
+            com.thunderduck.diag.DiagnosticManager.current().resetSession(sessionId);
+        } catch (RuntimeException e) {
+            logger.warn("Diag resetSession failed for {}: {}", sessionId, e.getMessage());
+        }
+
         // Then delete database files if persistent
         if (databasePath != null) {
             try {

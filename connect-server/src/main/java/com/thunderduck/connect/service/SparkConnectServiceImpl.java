@@ -7,6 +7,9 @@ import com.thunderduck.connect.converter.UnsupportedWriteException;
 import com.thunderduck.connect.converter.WriteOperationConverter;
 import com.thunderduck.connect.session.Session;
 import com.thunderduck.connect.session.SessionManager;
+import com.thunderduck.diag.DiagSinks;
+import com.thunderduck.diag.DiagnosticContext;
+import com.thunderduck.diag.DiagnosticManager;
 import com.thunderduck.connect.util.PathSchemeNormalizer;
 import com.thunderduck.connect.util.WriteDestination;
 import com.thunderduck.connect.sql.SQLParameterSubstitution;
@@ -127,11 +130,25 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
         logger.info("executePlan called for session: {}", sessionId);
 
         Session session = null;
+        DiagnosticContext diag = null;
+        boolean diagSinkInstalled = false;
 
         try {
             // Acquire execution slot (may wait in queue if busy)
             Context grpcContext = Context.current();
             session = sessionManager.startExecution(sessionId, grpcContext);
+
+            // Open a diagnostic context if any activation layer (per-call tag, session
+            // conf, or startup flag) requests it. Returns null in the common case.
+            diag = DiagnosticManager.current().openIfEnabled(session, request);
+            if (diag != null) {
+                // Set the flag BEFORE installing the sink so that even if
+                // DiagSinks.set throws or the thread dies between calls, the
+                // finally block still runs DiagSinks.clear(). A spurious
+                // clear() when set() never ran is a no-op ThreadLocal.remove.
+                diagSinkInstalled = true;
+                DiagSinks.set(diag.asSink());
+            }
 
             // Extract the plan
             if (!request.hasPlan()) {
@@ -174,6 +191,9 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                         SQL innerSqlRelation = input.getSql();
                         String innerQuery = innerSqlRelation.getQuery();
                         logger.info("ShowString with spark.sql() query: {}", innerQuery);
+                        if (diag != null) {
+                            diag.recordSparkSqlInput(innerQuery);
+                        }
                         TransformResult result = transformSparkSQLWithPlan(innerQuery, duckdbConn, session.getViewSchemas());
                         sql = result.sql();
                         sqlPlan = result.plan();
@@ -208,6 +228,10 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                         SQLParameterSubstitution paramSubst = new SQLParameterSubstitution(expressionConverter);
                         query = paramSubst.substituteParameters(sqlRelation);
                         logger.info("After parameter substitution: {}", query);
+                    }
+
+                    if (diag != null) {
+                        diag.recordSparkSqlInput(query);
                     }
 
                     // Transform SparkSQL to DuckDB SQL via schema-aware parser
@@ -261,6 +285,9 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                 }
 
                 if (query != null && !query.isEmpty()) {
+                    if (diag != null) {
+                        diag.recordSparkSqlInput(query);
+                    }
                     // Check if this is a DDL statement — DDL must execute immediately
                     // (need to transform first to detect DDL)
                     TransformResult result = transformSparkSQLWithPlan(query, duckdbConn, session.getViewSchemas());
@@ -313,6 +340,9 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
 
             if (sql != null) {
                 logger.info("Executing SQL: {}", sql);
+                if (diag != null) {
+                    diag.recordGeneratedSql(sql);
+                }
 
                 if (isShowString) {
                     // For ShowString, format results as text and return in 'show_string' column
@@ -320,7 +350,7 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                         showStringVertical, responseObserver);
                 } else {
                     // Execute SQL with plan schema for correct nullable flags and types
-                    executeSQLWithPlan(sql, sqlPlan, session, responseObserver);
+                    executeSQLWithPlan(sql, sqlPlan, session, responseObserver, diag);
                 }
             } else if (plan.hasRoot()) {
                 // Non-SQL plan - use plan deserialization
@@ -357,18 +387,27 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                     //   - ROLLUP NULLS FIRST → SQLGenerator.visitSort() / Sort.toSQL()
                     timing.stopSqlGenerate();
                     logger.info("Generated SQL from plan: {}", generatedSQL);
+                    if (diag != null) {
+                        diag.recordGeneratedSql(generatedSQL);
+                        diag.recordTimings(timing);
+                    }
 
                     // Check if this is a Tail plan - use TailBatchIterator wrapper
                     if (logicalPlan instanceof Tail) {
                         Tail tailPlan = (Tail) logicalPlan;
-                        executeSQLStreaming(generatedSQL, logicalSchema, session, responseObserver, (int) tailPlan.limit(), timing);
+                        executeSQLStreaming(generatedSQL, logicalSchema, session, responseObserver,
+                            (int) tailPlan.limit(), timing, diag);
                     } else {
                         // Execute the generated SQL with schema correction
-                        executeSQLStreaming(generatedSQL, logicalSchema, session, responseObserver, -1, timing);
+                        executeSQLStreaming(generatedSQL, logicalSchema, session, responseObserver,
+                            -1, timing, diag);
                     }
 
                 } catch (Exception e) {
                     logger.error("Plan deserialization failed", e);
+                    if (diag != null) {
+                        diag.recordError("plan_convert", e);
+                    }
                     responseObserver.onError(Status.INTERNAL
                         .withDescription("Plan deserialization failed: " + e.getMessage())
                         .withCause(e)
@@ -385,14 +424,32 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
         } catch (StatusRuntimeException e) {
             // gRPC status errors (queue full, cancelled, etc.) - pass through
             logger.warn("Plan execution failed with gRPC error for session {}: {}", sessionId, e.getMessage());
+            if (diag != null) {
+                diag.recordError("execute_plan", e);
+            }
             responseObserver.onError(e);
         } catch (Exception e) {
             logger.error("Error executing plan for session " + sessionId, e);
+            if (diag != null) {
+                diag.recordError("execute_plan", e);
+            }
             responseObserver.onError(Status.INTERNAL
                 .withDescription("Execution failed: " + e.getMessage())
                 .withCause(e)
                 .asRuntimeException());
         } finally {
+            // Clear the diag sink BEFORE running session cleanup so any
+            // session-cleanup logging doesn't accidentally inherit it.
+            if (diagSinkInstalled) {
+                DiagSinks.clear();
+            }
+            if (diag != null) {
+                try {
+                    diag.close();
+                } catch (RuntimeException e) {
+                    logger.warn("diag context close failed for session {}: {}", sessionId, e.getMessage());
+                }
+            }
             // Always release execution slot
             if (session != null) {
                 sessionManager.completeExecution(sessionId);
@@ -992,6 +1049,22 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                             responseBuilder.getPairsCount(), getOption.getKeysList());
                         break;
 
+                    case SET:
+                        // Only intercept thunderduck-specific keys (e.g.
+                        // spark.thunderduck.diag.enabled). All other SET keys keep the
+                        // existing silent fall-through — the rest of the Spark catalog is
+                        // session-local in this server, not a real DuckDB SET.
+                        ConfigRequest.Set setOp = op.getSet();
+                        for (KeyValue pair : setOp.getPairsList()) {
+                            String key = pair.getKey();
+                            String value = pair.getValue();
+                            if (key != null && key.startsWith("spark.thunderduck.")) {
+                                session.setConfig(key, value);
+                                logger.debug("Session {} set {}={}", sessionId, key, value);
+                            }
+                        }
+                        break;
+
                     default:
                         logger.debug("Config operation type {} not implemented", op.getOpTypeCase());
                         break;
@@ -1305,7 +1378,8 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
      * @param responseObserver Response stream
      */
     private void executeSQLWithPlan(String sql, LogicalPlan plan, Session session,
-                                    StreamObserver<ExecutePlanResponse> responseObserver) {
+                                    StreamObserver<ExecutePlanResponse> responseObserver,
+                                    DiagnosticContext diag) {
         // DDL statements don't return results - handle separately
         if (isDDLStatement(sql)) {
             executeDDL(sql, session, responseObserver);
@@ -1348,10 +1422,10 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
             timing.startSchemaResolve();
             logicalSchema = resolveUnresolvedSchemaFields(logicalSchema, sql, session.getSessionId());
             timing.stopSchemaResolve();
-            executeSQLStreaming(sql, logicalSchema, session, responseObserver, -1, timing);
+            executeSQLStreaming(sql, logicalSchema, session, responseObserver, -1, timing, diag);
         } else {
             // Fallback: no plan schema available — execute without schema correction
-            executeSQLStreaming(sql, null, session, responseObserver, -1, timing);
+            executeSQLStreaming(sql, null, session, responseObserver, -1, timing, diag);
         }
     }
 
@@ -1446,6 +1520,30 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
     private void executeSQLStreaming(String sql, StructType logicalSchema, Session session,
                                      StreamObserver<ExecutePlanResponse> responseObserver,
                                      int tailLimit, QueryTimingStats timing) {
+        executeSQLStreaming(sql, logicalSchema, session, responseObserver, tailLimit, timing, null);
+    }
+
+    /**
+     * Execute SQL query with streaming Arrow batches, timing instrumentation, and
+     * optional diagnostic-context wiring.
+     *
+     * <p>When {@code diag} is non-null, this method records both the row/column
+     * result-meta and the final timing snapshot on the supplied context. This is
+     * the call site that closes the H2 (resultRowCount/resultColumnCount never
+     * populated) and H3 (SparkSQL timings always ZERO) wiring gaps.
+     *
+     * @param sql SQL query string
+     * @param logicalSchema the logical plan schema with correct nullable flags (can be null)
+     * @param session Session object
+     * @param responseObserver Response stream
+     * @param tailLimit if >= 0, return only the last tailLimit rows; -1 for all rows
+     * @param timing timing stats collector (can be null for direct SQL execution)
+     * @param diag the request-scoped diagnostic context (nullable)
+     */
+    private void executeSQLStreaming(String sql, StructType logicalSchema, Session session,
+                                     StreamObserver<ExecutePlanResponse> responseObserver,
+                                     int tailLimit, QueryTimingStats timing,
+                                     DiagnosticContext diag) {
         String operationId = java.util.UUID.randomUUID().toString();
 
         try {
@@ -1493,6 +1591,25 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                         // Fallback logging when no timing stats provided
                         logger.info("[{}] {} query completed, {} batches, {} rows",
                             operationId, opDesc, handler.getBatchCount(), handler.getTotalRows());
+                    }
+
+                    // Diagnostic wiring (no-op when diag is null). Closes H2 + H3:
+                    // resultRowCount / resultColumnCount were always -1, and the
+                    // SparkSQL branch never pushed its timings.
+                    if (diag != null) {
+                        int colCount = -1;
+                        try {
+                            org.apache.arrow.vector.types.pojo.Schema schema = effectiveIterator.getSchema();
+                            if (schema != null) {
+                                colCount = schema.getFields().size();
+                            }
+                        } catch (IllegalStateException ignored) {
+                            // Schema not available (e.g. empty result before first batch). Leave at -1.
+                        }
+                        diag.recordResultMeta(handler.getTotalRows(), colCount);
+                        if (timing != null) {
+                            diag.recordTimings(timing);
+                        }
                     }
                 }
             }
