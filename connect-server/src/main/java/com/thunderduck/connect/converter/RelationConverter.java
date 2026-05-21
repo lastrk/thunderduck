@@ -257,6 +257,21 @@ public class RelationConverter {
                     throw new PlanConversionException("No path specified for parquet read");
                 }
 
+                // Reject Delta tables read as parquet. The Delta transaction log
+                // (_delta_log/) tracks which parquet files belong to the current
+                // snapshot; reading the directory as plain parquet scans tombstoned
+                // files too, returning stale or duplicate rows. Databricks, Trino,
+                // and Snowflake all reject this — match their behavior with a
+                // clear error pointing the user to format("delta").
+                if (hasDeltaTransactionLog(path)) {
+                    throw new PlanConversionException(
+                        "Path '" + path + "' is a Delta table (contains _delta_log/) "
+                        + "but was requested with format=parquet. Reading a Delta table "
+                        + "as parquet scans tombstoned files and returns stale or "
+                        + "duplicate rows. Use spark.read.format(\"delta\").load(\""
+                        + path + "\") instead.");
+                }
+
                 // Resolve directory paths to glob patterns before schema inference
                 // so DuckDB can discover parquet files in directories.
                 path = resolveParquetPath(path);
@@ -2643,6 +2658,46 @@ public class RelationConverter {
             logger.warn("Failed to infer schema for attached delta {}: {}",
                 tableRef, e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * Probes whether {@code path} is the root of a Delta table by checking for at
+     * least one JSON entry under {@code <path>/_delta_log/}. Used to reject
+     * {@code spark.read.parquet(...)} reads against Delta tables, which would
+     * otherwise return stale rows from tombstoned files.
+     *
+     * <p>Returns {@code false} if the probe is impossible (no SchemaInferrer,
+     * S3 permission error, transient failure) — better to let the parquet read
+     * proceed than to block legitimate parquet reads on a probe failure.
+     *
+     * <p>Skips paths that already look like an explicit glob (contain {@code *}):
+     * the user opted into a glob, so we don't second-guess them.
+     */
+    private boolean hasDeltaTransactionLog(String path) {
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        // Explicit globs and direct file references aren't ambiguous — skip the probe.
+        if (path.contains("*") || path.endsWith(".parquet")) {
+            return false;
+        }
+        if (schemaInferrer == null) {
+            return false;
+        }
+        String prefix = path.endsWith("/") ? path : path + "/";
+        String deltaLogGlob = prefix + "_delta_log/*.json";
+        String sql = "SELECT count(*) > 0 FROM glob('" + deltaLogGlob.replace("'", "''") + "')";
+        try (java.sql.Statement stmt = schemaInferrer.getConnection().createStatement();
+             java.sql.ResultSet rs = stmt.executeQuery(sql)) {
+            boolean found = rs.next() && rs.getBoolean(1);
+            if (found) {
+                logger.debug("Detected Delta transaction log at {}_delta_log/", prefix);
+            }
+            return found;
+        } catch (java.sql.SQLException e) {
+            logger.debug("Delta-log probe failed for {}: {}", deltaLogGlob, e.getMessage());
+            return false;
         }
     }
 
