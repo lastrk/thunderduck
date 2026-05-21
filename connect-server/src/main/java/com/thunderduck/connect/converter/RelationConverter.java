@@ -257,19 +257,24 @@ public class RelationConverter {
                     throw new PlanConversionException("No path specified for parquet read");
                 }
 
-                // Reject Delta tables read as parquet. The Delta transaction log
-                // (_delta_log/) tracks which parquet files belong to the current
-                // snapshot; reading the directory as plain parquet scans tombstoned
-                // files too, returning stale or duplicate rows. Databricks, Trino,
-                // and Snowflake all reject this — match their behavior with a
-                // clear error pointing the user to format("delta").
-                if (hasDeltaTransactionLog(path)) {
+                // Reject Delta tables read as parquet. Reading a Delta table via
+                // read_parquet scans tombstoned files (removed by later Delta
+                // commits but not yet vacuumed) and returns stale or duplicate
+                // rows. Databricks, Trino, and Snowflake all reject this —
+                // match their behavior with a clear error pointing the user
+                // to format("delta").
+                //
+                // The probe asks DuckDB's delta extension directly: if it
+                // accepts the path as a Delta table, we know we must reject
+                // a parquet-format request against it. Falling back to
+                // read_parquet on any other failure is safe because that's
+                // the path we were about to take anyway.
+                if (looksLikeDeltaTable(path)) {
                     throw new PlanConversionException(
-                        "Path '" + path + "' is a Delta table (contains _delta_log/) "
-                        + "but was requested with format=parquet. Reading a Delta table "
-                        + "as parquet scans tombstoned files and returns stale or "
-                        + "duplicate rows. Use spark.read.format(\"delta\").load(\""
-                        + path + "\") instead.");
+                        "Path '" + path + "' is a Delta table but was requested with "
+                        + "format=parquet. Reading a Delta table as parquet scans "
+                        + "tombstoned files and returns stale or duplicate rows. "
+                        + "Use spark.read.format(\"delta\").load(\"" + path + "\") instead.");
                 }
 
                 // Resolve directory paths to glob patterns before schema inference
@@ -2662,41 +2667,43 @@ public class RelationConverter {
     }
 
     /**
-     * Probes whether {@code path} is the root of a Delta table by checking for at
-     * least one JSON entry under {@code <path>/_delta_log/}. Used to reject
-     * {@code spark.read.parquet(...)} reads against Delta tables, which would
-     * otherwise return stale rows from tombstoned files.
+     * Probes whether {@code path} is a Delta table by asking DuckDB's delta
+     * extension directly. Used to reject {@code spark.read.parquet(...)} reads
+     * against Delta tables, which would otherwise return stale rows from
+     * tombstoned files.
      *
-     * <p>Returns {@code false} if the probe is impossible (no SchemaInferrer,
-     * S3 permission error, transient failure) — better to let the parquet read
-     * proceed than to block legitimate parquet reads on a probe failure.
+     * <p>Uses {@code DESCRIBE SELECT * FROM delta_scan('<path>')} so the
+     * extension itself decides what counts as a valid Delta table — this is
+     * the same code path the delta-format branch uses at runtime, so we never
+     * disagree with the engine about whether a path is Delta. A non-Delta
+     * directory or a transient S3 failure surfaces as a SQLException, which
+     * we treat as "not Delta" — the parquet read can still proceed.
      *
-     * <p>Skips paths that already look like an explicit glob (contain {@code *}):
-     * the user opted into a glob, so we don't second-guess them.
+     * <p>Skips paths that already look like an explicit glob (contain
+     * {@code *}) or a direct {@code .parquet} file reference: the user has
+     * unambiguously asked for parquet semantics there.
      */
-    private boolean hasDeltaTransactionLog(String path) {
+    private boolean looksLikeDeltaTable(String path) {
         if (path == null || path.isEmpty()) {
             return false;
         }
-        // Explicit globs and direct file references aren't ambiguous — skip the probe.
         if (path.contains("*") || path.endsWith(".parquet")) {
             return false;
         }
         if (schemaInferrer == null) {
             return false;
         }
-        String prefix = path.endsWith("/") ? path : path + "/";
-        String deltaLogGlob = prefix + "_delta_log/*.json";
-        String sql = "SELECT count(*) > 0 FROM glob('" + deltaLogGlob.replace("'", "''") + "')";
+        String sql = "DESCRIBE SELECT * FROM delta_scan('"
+            + path.replace("'", "''") + "')";
         try (java.sql.Statement stmt = schemaInferrer.getConnection().createStatement();
              java.sql.ResultSet rs = stmt.executeQuery(sql)) {
-            boolean found = rs.next() && rs.getBoolean(1);
-            if (found) {
-                logger.debug("Detected Delta transaction log at {}_delta_log/", prefix);
-            }
-            return found;
+            // delta_scan accepted the path — DuckDB considers this a Delta table.
+            // (We don't care about the schema rows themselves.)
+            logger.debug("delta_scan probe succeeded for {} — treating as Delta", path);
+            return true;
         } catch (java.sql.SQLException e) {
-            logger.debug("Delta-log probe failed for {}: {}", deltaLogGlob, e.getMessage());
+            logger.debug("delta_scan probe failed for {} (assumed parquet): {}",
+                path, e.getMessage());
             return false;
         }
     }

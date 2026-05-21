@@ -54,6 +54,12 @@ public class RelationConverterReadParquetDeltaRejectionTest extends TestBase {
     protected void doSetUp() {
         try {
             connection = DriverManager.getConnection("jdbc:duckdb:");
+            // delta_scan() lives in the delta extension; load it so the probe
+            // mirrors the production connection (which loads delta at startup).
+            try (Statement stmt = connection.createStatement()) {
+                stmt.execute("INSTALL delta");
+                stmt.execute("LOAD delta");
+            }
             schemaInferrer = new SchemaInferrer(connection);
         } catch (SQLException e) {
             throw new RuntimeException(e);
@@ -75,15 +81,22 @@ public class RelationConverterReadParquetDeltaRejectionTest extends TestBase {
             .build();
     }
 
-    /** Creates a minimal Delta table layout: a parquet data file plus a single
-     *  _delta_log/00000000000000000000.json entry. */
+    /** Creates a minimal Delta table layout that DuckDB's delta extension
+     *  accepts: a single 00000000000000000000.json commit with both a
+     *  protocol action and a metaData action (with schemaString). */
     private static Path createDeltaTableLayout(Path root) throws IOException {
         Path deltaLog = root.resolve("_delta_log");
         Files.createDirectories(deltaLog);
+        String schemaString = "{\\\"type\\\":\\\"struct\\\","
+            + "\\\"fields\\\":[{\\\"name\\\":\\\"id\\\",\\\"type\\\":\\\"long\\\","
+            + "\\\"nullable\\\":true,\\\"metadata\\\":{}}]}";
         Files.writeString(deltaLog.resolve("00000000000000000000.json"),
-            "{\"protocol\":{\"minReaderVersion\":1,\"minWriterVersion\":2}}\n");
-        // A token data file so the path looks plausible as parquet too.
-        Files.writeString(root.resolve("part-00000.parquet"), "");
+            "{\"protocol\":{\"minReaderVersion\":1,\"minWriterVersion\":2}}\n"
+            + "{\"metaData\":{\"id\":\"test-table-1234\",\"format\":"
+            + "{\"provider\":\"parquet\",\"options\":{}},"
+            + "\"schemaString\":\"" + schemaString + "\","
+            + "\"partitionColumns\":[],\"configuration\":{},"
+            + "\"createdTime\":1700000000000}}\n");
         return root;
     }
 
@@ -99,7 +112,6 @@ public class RelationConverterReadParquetDeltaRejectionTest extends TestBase {
             assertThatThrownBy(() -> converter.convert(parquetRead(tablePath.toString())))
                 .isInstanceOf(PlanConversionException.class)
                 .hasMessageContaining("is a Delta table")
-                .hasMessageContaining("_delta_log/")
                 .hasMessageContaining("spark.read.format(\"delta\").load")
                 .hasMessageContaining(tablePath.toString());
         }
