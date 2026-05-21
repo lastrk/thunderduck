@@ -12,12 +12,54 @@ to the next stage, and handle the inner loops.
 
 The user's feature requirement is: $ARGUMENTS
 
-## Setup
+## Setup: Fresh Worktree
 
-Create the `.agent-output/` directory if it doesn't exist:
-```
-mkdir -p .agent-output
-```
+Before any work begins, create an isolated git worktree on a fresh
+branch under `.gitworktrees/` **and relocate the session into it** so
+every subsequent tool call (Bash, Read, Write, Edit, and subagents)
+inherits the new working directory automatically.
+
+1. **Compute** a slug from `$ARGUMENTS`: lowercase, replace any run of
+   non-alphanumeric characters with `-`, trim leading/trailing `-`, cap
+   at 40 characters. If the result is empty, use `feature` as the
+   fallback slug.
+
+2. **Compose** a branch name: `feature/<slug>-<YYYYMMDD-HHMMSS>`
+   (use the current local timestamp via `date +%Y%m%d-%H%M%S`).
+
+3. **Create** the worktree from a freshly fetched `origin/main`:
+   ```bash
+   mkdir -p /workspace/.gitworktrees
+   git -C /workspace fetch origin
+   git -C /workspace worktree add \
+     /workspace/.gitworktrees/<branch-name> \
+     -b <branch-name> origin/main
+   ```
+
+4. **Relocate the session** by calling the `EnterWorktree` tool with
+   `path: "/workspace/.gitworktrees/<branch-name>"`. After this call,
+   the session cwd IS the worktree — relative paths in every subsequent
+   step resolve inside it.
+
+   If `EnterWorktree` returns an error indicating an active worktree
+   session is already in progress, stop and surface the error to the
+   user; do not attempt to continue. They need to exit that session
+   first.
+
+5. **Create the agent output directory** inside the worktree:
+   ```bash
+   mkdir -p .agent-output
+   ```
+
+6. **Tell the user** the branch name and the worktree absolute path so
+   they can review and merge the result later. The worktree is preserved
+   when the pipeline finishes — the user owns cleanup (`ExitWorktree` or
+   `git worktree remove …`).
+
+From this point on, every relative path in the stages below
+(`.agent-output/…`, `pom.xml`, `tests/integration/…`) resolves inside
+the worktree because the session cwd was relocated in step 4. No
+per-subagent worktree preamble is required.
 
 ---
 
