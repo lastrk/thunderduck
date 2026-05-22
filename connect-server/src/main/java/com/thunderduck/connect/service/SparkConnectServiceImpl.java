@@ -288,6 +288,13 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                     if (diag != null) {
                         diag.recordSparkSqlInput(query);
                     }
+                    if (isMetadataStatement(query)) {
+                        // DESCRIBE / DESC / SHOW / EXPLAIN: DuckDB handles these natively
+                        // and SparkSQLParser has no LogicalPlan for them. Bypass the
+                        // SparkSQL→DuckDB transform and pass the query through verbatim.
+                        sql = query;
+                        sqlPlan = null;
+                    } else {
                     // Check if this is a DDL statement — DDL must execute immediately
                     // (need to transform first to detect DDL)
                     TransformResult result = transformSparkSQLWithPlan(query, duckdbConn, session.getViewSchemas());
@@ -324,6 +331,7 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                         responseObserver.onNext(response);
                         responseObserver.onCompleted();
                         return;
+                    }
                     }
                 } else {
                     logger.error("SqlCommand has no query");
@@ -938,6 +946,17 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                                                        java.util.Map<String, com.thunderduck.types.StructType> viewSchemaCache) {
         SparkSQLParser parser = SparkSQLParser.getInstance();
         LogicalPlan plan = parser.parse(sparkSQL, connection, viewSchemaCache);
+        if (plan == null) {
+            // SparkSQLParser returns null for statements it does not model as a LogicalPlan
+            // (e.g. DESCRIBE, SHOW, EXPLAIN). Surface this as a clear error instead of
+            // letting SQLGenerator.generate trip its requireNonNull precondition with
+            // an opaque NullPointerException. Callers that know the statement is a
+            // metadata command should route it past this transform entirely.
+            String truncated = sparkSQL.length() > 80 ? sparkSQL.substring(0, 80) + "..." : sparkSQL;
+            throw new IllegalStateException(
+                "SparkSQLParser returned null plan for SQL: " + truncated
+                + " (statement type may not be supported as a LogicalPlan)");
+        }
         String duckdbSQL = sqlGenerator.generate(plan);
         logger.info("SparkSQL parser transformed: {} -> {}", sparkSQL, duckdbSQL);
         return new TransformResult(duckdbSQL, plan);
@@ -1730,6 +1749,32 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                trimmed.startsWith("USE ") ||
                trimmed.startsWith("CHECKPOINT ") ||
                trimmed.startsWith("VACUUM ");
+    }
+
+    /**
+     * Detects metadata statements (DESCRIBE, DESC, SHOW, EXPLAIN) that DuckDB
+     * understands natively but are not modeled as Thunderduck LogicalPlan nodes.
+     * Such statements must bypass SparkSQLParser+SQLGenerator and be executed
+     * against DuckDB verbatim. Package-private for unit-test visibility.
+     */
+    boolean isMetadataStatement(String sql) {
+        if (sql == null || sql.isEmpty()) {
+            return false;
+        }
+        String trimmed = sql.trim().toUpperCase();
+        return matchesKeyword(trimmed, "DESCRIBE")
+            || matchesKeyword(trimmed, "DESC")
+            || matchesKeyword(trimmed, "SHOW")
+            || matchesKeyword(trimmed, "EXPLAIN");
+    }
+
+    private static boolean matchesKeyword(String trimmedUpperSql, String keyword) {
+        if (!trimmedUpperSql.startsWith(keyword)) {
+            return false;
+        }
+        // Word boundary: keyword followed by whitespace, or keyword is the whole string.
+        return trimmedUpperSql.length() == keyword.length()
+            || Character.isWhitespace(trimmedUpperSql.charAt(keyword.length()));
     }
 
     /**
