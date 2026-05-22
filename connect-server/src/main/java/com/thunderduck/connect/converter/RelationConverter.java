@@ -17,6 +17,7 @@ import com.thunderduck.generator.SQLGenerator;
 import com.thunderduck.io.DeltaLakeReader;
 import com.thunderduck.connect.service.StatisticsOperationHandler;
 import com.thunderduck.connect.util.PathSchemeNormalizer;
+import com.thunderduck.parser.SparkSQLParser;
 import com.thunderduck.schema.SchemaInferrer;
 import com.thunderduck.types.DataType;
 import com.thunderduck.types.StructType;
@@ -2445,21 +2446,43 @@ public class RelationConverter {
     }
 
     /**
-     * Converts a SQL relation (from spark.sql()) to a SQLRelation logical plan.
+     * Converts a SQL relation (from spark.sql()) to a LogicalPlan.
      *
-     * <p>SQL relations contain raw SQL queries that will be passed through to DuckDB.
-     * Parameter substitution is not handled here (it's done at the service layer).
+     * <p>When a JDBC connection is available (via {@code schemaInferrer}), the
+     * raw SparkSQL string is run through {@link SparkSQLParser} so Spark-dialect
+     * features (notably backtick-quoted identifiers) are translated to the
+     * DuckDB dialect. This mirrors the {@code root.hasSql()} fast-path in
+     * {@code SparkConnectServiceImpl} and prevents raw SparkSQL from leaking
+     * unchanged into DuckDB when {@code spark.sql(...)} is wrapped by
+     * DataFrame ops like {@code .limit()} / {@code .offset()} (which make
+     * the plan root a non-SQL relation).
+     *
+     * <p>When no connection is available (some unit-test paths), the previous
+     * behavior is preserved: the raw SQL is wrapped in {@link SQLRelation} and
+     * passed through verbatim.
+     *
+     * <p>Parameter substitution is not handled here (it's done at the service layer).
      *
      * @param sql the SQL proto message
-     * @return a SQLRelation logical plan
+     * @return a parsed LogicalPlan, or a {@link SQLRelation} fallback when no
+     *     connection is available
      */
     private LogicalPlan convertSQL(org.apache.spark.connect.proto.SQL sql) {
         String query = sql.getQuery();
 
         logger.debug("Converting SQL relation: {}", query);
 
-        // Parameter substitution is handled at the service layer (SparkConnectServiceImpl)
-        // before the query reaches this point, so we just wrap the query in SQLRelation
+        if (schemaInferrer != null && schemaInferrer.getConnection() != null) {
+            // Same transform the root.hasSql() path applies. Without this,
+            // queries like spark.sql("SELECT * FROM `t`").limit(N) leak raw
+            // SparkSQL (backticks intact) into DuckDB and fail at parse time.
+            return SparkSQLParser.getInstance().parse(
+                query,
+                schemaInferrer.getConnection(),
+                viewSchemas);
+        }
+        // No connection: preserve the historical behavior for code paths that
+        // never had schema-inference plumbing (notably some unit tests).
         return new com.thunderduck.logical.SQLRelation(query);
     }
 
