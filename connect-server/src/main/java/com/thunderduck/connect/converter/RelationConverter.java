@@ -257,6 +257,26 @@ public class RelationConverter {
                     throw new PlanConversionException("No path specified for parquet read");
                 }
 
+                // Reject Delta tables read as parquet. Reading a Delta table via
+                // read_parquet scans tombstoned files (removed by later Delta
+                // commits but not yet vacuumed) and returns stale or duplicate
+                // rows. Databricks, Trino, and Snowflake all reject this —
+                // match their behavior with a clear error pointing the user
+                // to format("delta").
+                //
+                // The probe asks DuckDB's delta extension directly: if it
+                // accepts the path as a Delta table, we know we must reject
+                // a parquet-format request against it. Falling back to
+                // read_parquet on any other failure is safe because that's
+                // the path we were about to take anyway.
+                if (looksLikeDeltaTable(path)) {
+                    throw new PlanConversionException(
+                        "Path '" + path + "' is a Delta table but was requested with "
+                        + "format=parquet. Reading a Delta table as parquet scans "
+                        + "tombstoned files and returns stale or duplicate rows. "
+                        + "Use spark.read.format(\"delta\").load(\"" + path + "\") instead.");
+                }
+
                 // Resolve directory paths to glob patterns before schema inference
                 // so DuckDB can discover parquet files in directories.
                 path = resolveParquetPath(path);
@@ -2643,6 +2663,48 @@ public class RelationConverter {
             logger.warn("Failed to infer schema for attached delta {}: {}",
                 tableRef, e.getMessage());
             return null;
+        }
+    }
+
+    /**
+     * Probes whether {@code path} is a Delta table by asking DuckDB's delta
+     * extension directly. Used to reject {@code spark.read.parquet(...)} reads
+     * against Delta tables, which would otherwise return stale rows from
+     * tombstoned files.
+     *
+     * <p>Uses {@code DESCRIBE SELECT * FROM delta_scan('<path>')} so the
+     * extension itself decides what counts as a valid Delta table — this is
+     * the same code path the delta-format branch uses at runtime, so we never
+     * disagree with the engine about whether a path is Delta. A non-Delta
+     * directory or a transient S3 failure surfaces as a SQLException, which
+     * we treat as "not Delta" — the parquet read can still proceed.
+     *
+     * <p>Skips paths that already look like an explicit glob (contain
+     * {@code *}) or a direct {@code .parquet} file reference: the user has
+     * unambiguously asked for parquet semantics there.
+     */
+    private boolean looksLikeDeltaTable(String path) {
+        if (path == null || path.isEmpty()) {
+            return false;
+        }
+        if (path.contains("*") || path.endsWith(".parquet")) {
+            return false;
+        }
+        if (schemaInferrer == null) {
+            return false;
+        }
+        String sql = "DESCRIBE SELECT * FROM delta_scan('"
+            + path.replace("'", "''") + "')";
+        try (java.sql.Statement stmt = schemaInferrer.getConnection().createStatement();
+             java.sql.ResultSet rs = stmt.executeQuery(sql)) {
+            // delta_scan accepted the path — DuckDB considers this a Delta table.
+            // (We don't care about the schema rows themselves.)
+            logger.debug("delta_scan probe succeeded for {} — treating as Delta", path);
+            return true;
+        } catch (java.sql.SQLException e) {
+            logger.debug("delta_scan probe failed for {} (assumed parquet): {}",
+                path, e.getMessage());
+            return false;
         }
     }
 
