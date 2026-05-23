@@ -1,0 +1,120 @@
+package com.thunderduck.connect.converter;
+
+import com.thunderduck.generator.SQLGenerator;
+import com.thunderduck.logical.LogicalPlan;
+import com.thunderduck.schema.SchemaInferrer;
+import com.thunderduck.test.TestBase;
+import com.thunderduck.test.TestCategories;
+
+import org.apache.spark.connect.proto.Limit;
+import org.apache.spark.connect.proto.Relation;
+import org.apache.spark.connect.proto.SQL;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.Collections;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/**
+ * Unit tests for {@link RelationConverter#convertSQL} when the SQL relation is
+ * wrapped by DataFrame ops (e.g. {@code spark.sql(...).limit(N)}).
+ *
+ * <p>Bug-fix reference:
+ * {@code docs/pending_design/2026-05-22-spark-sql-leak-and-describe-npe-bug-report.md} (Bug #3).
+ *
+ * <p>Before the fix, the {@code plan.hasRoot()} non-SQL branch in
+ * {@code SparkConnectServiceImpl} bypassed {@code SparkSQLParser}, so backticks
+ * and other Spark-dialect tokens survived into DuckDB and produced
+ * {@code Parser Error: syntax error at or near "`"}. The fix routes the raw
+ * SparkSQL through {@code SparkSQLParser} inside {@code convertSQL} whenever
+ * a JDBC connection is available on the converter.
+ *
+ * <p>Test ID prefix: TC-CONN-SQL-LIMIT-*
+ */
+@TestCategories.Unit
+@TestCategories.Tier1
+@DisplayName("RelationConverter.convertSQL — SparkSQL transform under LIMIT wrapper")
+public class RelationConverterSQLLimitTest extends TestBase {
+
+    private Connection connection;
+    private SchemaInferrer schemaInferrer;
+
+    @Override
+    protected void doSetUp() {
+        try {
+            connection = DriverManager.getConnection("jdbc:duckdb:");
+            try (Statement stmt = connection.createStatement()) {
+                stmt.execute("CREATE TABLE customers (account__id INTEGER)");
+                stmt.execute("INSERT INTO customers VALUES (1)");
+            }
+            schemaInferrer = new SchemaInferrer(connection);
+        } catch (SQLException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    @AfterEach
+    void closeConnection() throws SQLException {
+        if (connection != null && !connection.isClosed()) {
+            connection.close();
+        }
+    }
+
+    private static Relation limitWrappedSql(String sparkSql, int limit) {
+        Relation sqlRel = Relation.newBuilder()
+            .setSql(SQL.newBuilder().setQuery(sparkSql))
+            .build();
+        return Relation.newBuilder()
+            .setLimit(Limit.newBuilder().setInput(sqlRel).setLimit(limit).build())
+            .build();
+    }
+
+    @Test
+    @DisplayName("TC-CONN-SQL-LIMIT-001 — backticked SparkSQL under LIMIT is normalized (no backticks leak)")
+    void backtickedSqlUnderLimitIsNormalized() {
+        RelationConverter converter = new RelationConverter(
+            new ExpressionConverter(),
+            schemaInferrer,
+            Collections.emptyMap(),
+            null);
+
+        Relation rel = limitWrappedSql("SELECT account__id FROM `customers`", 100);
+        LogicalPlan plan = converter.convert(rel);
+
+        String generated = new SQLGenerator().generate(plan);
+
+        assertThat(generated)
+            .as("Generated DuckDB SQL must not contain SparkSQL backticks")
+            .doesNotContain("`");
+        assertThat(generated)
+            .as("Generated DuckDB SQL must include the table reference")
+            .containsIgnoringCase("customers");
+        assertThat(generated)
+            .as("Outer LIMIT wrapper must be preserved")
+            .containsIgnoringCase("LIMIT 100");
+    }
+
+    @Test
+    @DisplayName("TC-CONN-SQL-LIMIT-002 — no-connection path preserves SQLRelation fallback")
+    void noConnectionFallsBackToSqlRelation() {
+        // Without a SchemaInferrer/connection, convertSQL keeps the legacy
+        // behavior of wrapping the query verbatim. This guards against
+        // regressing unit-test code paths that never had a connection.
+        RelationConverter converter = new RelationConverter(new ExpressionConverter());
+
+        Relation rel = limitWrappedSql("SELECT account__id FROM `customers`", 100);
+        LogicalPlan plan = converter.convert(rel);
+
+        String generated = new SQLGenerator().generate(plan);
+
+        // Backticks survive in this no-connection path — that's the documented
+        // fallback contract, not a regression.
+        assertThat(generated).contains("`customers`");
+    }
+}
