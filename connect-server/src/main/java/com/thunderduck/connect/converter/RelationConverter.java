@@ -2472,6 +2472,19 @@ public class RelationConverter {
 
         logger.debug("Converting SQL relation: {}", query);
 
+        // DESCRIBE / DESC / SHOW / EXPLAIN are not modeled as LogicalPlans —
+        // SparkSQLParser returns null for them, which previously bubbled up as
+        // an NPE in RelationConverter.convert (or in SQLGenerator.visit) when
+        // the SQL relation was nested under DataFrame wrappers like .limit(N)
+        // / .offset(N) (the shape PySpark emits for .collect() / .toPandas()).
+        // DuckDB accepts "SELECT * FROM (DESCRIBE t) AS s LIMIT N" natively,
+        // so a pass-through SQLRelation lets the surrounding Limit/Offset
+        // toSQL wrap it correctly. This mirrors the executePlan SqlCommand
+        // and analyzePlan short-circuits at the service layer.
+        if (com.thunderduck.connect.sql.MetadataStatements.isMetadataStatement(query)) {
+            return new com.thunderduck.logical.SQLRelation(query);
+        }
+
         if (schemaInferrer != null && schemaInferrer.getConnection() != null) {
             // Same transform the root.hasSql() path applies. Without this,
             // queries like spark.sql("SELECT * FROM `t`").limit(N) leak raw

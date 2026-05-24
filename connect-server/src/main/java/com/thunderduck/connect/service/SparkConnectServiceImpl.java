@@ -1773,25 +1773,13 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
      * understands natively but are not modeled as Thunderduck LogicalPlan nodes.
      * Such statements must bypass SparkSQLParser+SQLGenerator and be executed
      * against DuckDB verbatim. Package-private for unit-test visibility.
+     *
+     * <p>Delegates to {@link com.thunderduck.connect.sql.MetadataStatements}
+     * so {@code RelationConverter} can apply the same rule when the SQL
+     * relation is nested under DataFrame wrappers.
      */
     boolean isMetadataStatement(String sql) {
-        if (sql == null || sql.isEmpty()) {
-            return false;
-        }
-        String trimmed = sql.trim().toUpperCase();
-        return matchesKeyword(trimmed, "DESCRIBE")
-            || matchesKeyword(trimmed, "DESC")
-            || matchesKeyword(trimmed, "SHOW")
-            || matchesKeyword(trimmed, "EXPLAIN");
-    }
-
-    private static boolean matchesKeyword(String trimmedUpperSql, String keyword) {
-        if (!trimmedUpperSql.startsWith(keyword)) {
-            return false;
-        }
-        // Word boundary: keyword followed by whitespace, or keyword is the whole string.
-        return trimmedUpperSql.length() == keyword.length()
-            || Character.isWhitespace(trimmedUpperSql.charAt(keyword.length()));
+        return com.thunderduck.connect.sql.MetadataStatements.isMetadataStatement(sql);
     }
 
     /**
