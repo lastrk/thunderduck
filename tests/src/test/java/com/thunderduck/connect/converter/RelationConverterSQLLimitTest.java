@@ -7,6 +7,7 @@ import com.thunderduck.test.TestBase;
 import com.thunderduck.test.TestCategories;
 
 import org.apache.spark.connect.proto.Limit;
+import org.apache.spark.connect.proto.Offset;
 import org.apache.spark.connect.proto.Relation;
 import org.apache.spark.connect.proto.SQL;
 import org.junit.jupiter.api.AfterEach;
@@ -72,6 +73,24 @@ public class RelationConverterSQLLimitTest extends TestBase {
             .build();
         return Relation.newBuilder()
             .setLimit(Limit.newBuilder().setInput(sqlRel).setLimit(limit).build())
+            .build();
+    }
+
+    /**
+     * Builds the {@code Root → Limit → Offset → SQL} plan shape that PySpark
+     * emits for {@code spark.sql(...).collect()} / {@code .toPandas()}. This is
+     * the exact shape that produced the NPE in
+     * {@code 2026-05-24-v2-describe-customers-dataframe-path-npe.md}.
+     */
+    private static Relation limitOffsetWrappedSql(String sparkSql, int limit, int offset) {
+        Relation sqlRel = Relation.newBuilder()
+            .setSql(SQL.newBuilder().setQuery(sparkSql))
+            .build();
+        Relation offsetRel = Relation.newBuilder()
+            .setOffset(Offset.newBuilder().setInput(sqlRel).setOffset(offset).build())
+            .build();
+        return Relation.newBuilder()
+            .setLimit(Limit.newBuilder().setInput(offsetRel).setLimit(limit).build())
             .build();
     }
 
@@ -164,6 +183,76 @@ public class RelationConverterSQLLimitTest extends TestBase {
         try (Statement stmt = connection.createStatement()) {
             assertThat(stmt.execute(generated))
                 .as("DuckDB must be able to execute the generated SQL")
+                .isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("TC-CONN-SQL-LIMIT-004 — DESCRIBE under Limit→Offset wrapper does not NPE and renders runnable SQL")
+    void describeUnderLimitOffsetDoesNotNpe() throws SQLException {
+        // Regression: see
+        // docs/pending_design/2026-05-24-v2-describe-customers-dataframe-path-npe.md
+        //
+        // PySpark's spark.sql("DESCRIBE customers").collect() / .toPandas() send
+        // a Root → Limit → Offset → SQL("DESCRIBE customers") plan to executePlan.
+        // Before the fix, SparkSQLParser had no AST visitor for DESCRIBE and
+        // returned null; convertSQL passed that null up to RelationConverter.convert
+        // which NPE'd on result.setPlanId(...). DuckDB itself accepts
+        // "SELECT * FROM (DESCRIBE customers) AS s LIMIT N" natively, so the fix
+        // is to treat DESCRIBE/DESC/SHOW/EXPLAIN as a pass-through SQLRelation
+        // inside convertSQL — symmetric with the existing isMetadataStatement
+        // short-circuits at the executePlan SqlCommand and analyzePlan paths.
+        RelationConverter converter = new RelationConverter(
+            new ExpressionConverter(),
+            schemaInferrer,
+            Collections.emptyMap(),
+            null);
+
+        Relation rel = limitOffsetWrappedSql("DESCRIBE customers", 100, 0);
+        LogicalPlan plan = converter.convert(rel);
+        String generated = new SQLGenerator().generate(plan);
+
+        assertThat(generated)
+            .as("Generated SQL must inline DESCRIBE as a subquery, not lose it")
+            .containsIgnoringCase("DESCRIBE customers");
+        assertThat(generated)
+            .as("Outer LIMIT wrapper must be preserved")
+            .containsIgnoringCase("LIMIT 100");
+
+        // End-to-end: DuckDB must accept the generated SQL.
+        try (Statement stmt = connection.createStatement()) {
+            assertThat(stmt.execute(generated))
+                .as("DuckDB must be able to execute DESCRIBE-under-LIMIT/OFFSET")
+                .isTrue();
+        }
+    }
+
+    @Test
+    @DisplayName("TC-CONN-SQL-LIMIT-005 — SHOW TABLES under Limit wrapper does not NPE")
+    void showTablesUnderLimitDoesNotNpe() throws SQLException {
+        // Same pattern as TC-CONN-SQL-LIMIT-004 for SHOW. isMetadataStatement
+        // covers DESCRIBE/DESC/SHOW/EXPLAIN; the fix must cover all four so
+        // any of them under a DataFrame wrapper survives.
+        RelationConverter converter = new RelationConverter(
+            new ExpressionConverter(),
+            schemaInferrer,
+            Collections.emptyMap(),
+            null);
+
+        Relation rel = limitWrappedSql("SHOW TABLES", 100);
+        LogicalPlan plan = converter.convert(rel);
+        String generated = new SQLGenerator().generate(plan);
+
+        assertThat(generated)
+            .as("Generated SQL must inline SHOW TABLES, not lose it")
+            .containsIgnoringCase("SHOW TABLES");
+        assertThat(generated)
+            .as("Outer LIMIT wrapper must be preserved")
+            .containsIgnoringCase("LIMIT 100");
+
+        try (Statement stmt = connection.createStatement()) {
+            assertThat(stmt.execute(generated))
+                .as("DuckDB must be able to execute SHOW-TABLES-under-LIMIT")
                 .isTrue();
         }
     }
