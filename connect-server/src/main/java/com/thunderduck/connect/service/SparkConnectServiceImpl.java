@@ -805,22 +805,31 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                     if (plan.hasRoot() && plan.getRoot().hasSql()) {
                         // Direct SQL query - parse and transform via schema-aware parser
                         String sparkSQL = plan.getRoot().getSql().getQuery();
-                        TransformResult result = transformSparkSQLWithPlan(sparkSQL, analyzeConn, session.getViewSchemas());
-                        sql = result.sql();
-                        logger.debug("Analyzing SQL query schema: {}", sql.substring(0, Math.min(100, sql.length())));
-
-                        // Use LogicalPlan schema when available (schema-aware parser succeeded)
-                        if (result.plan() != null) {
-                            try {
-                                schema = result.plan().inferSchema();
-                            } catch (Exception e) {
-                                logger.debug("LogicalPlan schema inference failed, falling back to DuckDB: {}", e.getMessage());
-                            }
-                        }
-                        // Fallback: infer from DuckDB if plan schema unavailable or empty
-                        // (SQLRelation without schema returns an empty StructType, not null)
-                        if (schema == null || schema.size() == 0) {
+                        if (isMetadataStatement(sparkSQL)) {
+                            // DESCRIBE / DESC / SHOW / EXPLAIN: DuckDB handles these natively
+                            // and SparkSQLParser has no LogicalPlan for them. Mirror the
+                            // executePlan short-circuit so the schema we publish matches
+                            // exactly what executePlan will emit when the data is fetched.
+                            sql = sparkSQL;
                             schema = inferSchemaFromDuckDB(sql, sessionId);
+                        } else {
+                            TransformResult result = transformSparkSQLWithPlan(sparkSQL, analyzeConn, session.getViewSchemas());
+                            sql = result.sql();
+                            logger.debug("Analyzing SQL query schema: {}", sql.substring(0, Math.min(100, sql.length())));
+
+                            // Use LogicalPlan schema when available (schema-aware parser succeeded)
+                            if (result.plan() != null) {
+                                try {
+                                    schema = result.plan().inferSchema();
+                                } catch (Exception e) {
+                                    logger.debug("LogicalPlan schema inference failed, falling back to DuckDB: {}", e.getMessage());
+                                }
+                            }
+                            // Fallback: infer from DuckDB if plan schema unavailable or empty
+                            // (SQLRelation without schema returns an empty StructType, not null)
+                            if (schema == null || schema.size() == 0) {
+                                schema = inferSchemaFromDuckDB(sql, sessionId);
+                            }
                         }
 
                     } else if (plan.hasCommand() && plan.getCommand().hasSqlCommand()) {
@@ -836,22 +845,30 @@ public class SparkConnectServiceImpl extends SparkConnectServiceGrpc.SparkConnec
                             sparkSQL = sqlCommand.getSql();
                         }
 
-                        // Transform SparkSQL to DuckDB SQL via schema-aware parser
-                        TransformResult result = transformSparkSQLWithPlan(sparkSQL, analyzeConn, session.getViewSchemas());
-                        sql = result.sql();
-                        logger.debug("Analyzing SQL command schema: {}", sql.substring(0, Math.min(100, sql.length())));
-
-                        // Use LogicalPlan schema when available (schema-aware parser succeeded)
-                        if (result.plan() != null) {
-                            try {
-                                schema = result.plan().inferSchema();
-                            } catch (Exception e) {
-                                logger.debug("LogicalPlan schema inference failed, falling back to DuckDB: {}", e.getMessage());
-                            }
-                        }
-                        // Fallback: infer from DuckDB if plan schema unavailable or empty
-                        if (schema == null || schema.size() == 0) {
+                        if (isMetadataStatement(sparkSQL)) {
+                            // See note above: bypass the SparkSQL→DuckDB transform so
+                            // DESCRIBE / DESC / SHOW / EXPLAIN produce a schema that
+                            // matches the executePlan short-circuit.
+                            sql = sparkSQL;
                             schema = inferSchemaFromDuckDB(sql, sessionId);
+                        } else {
+                            // Transform SparkSQL to DuckDB SQL via schema-aware parser
+                            TransformResult result = transformSparkSQLWithPlan(sparkSQL, analyzeConn, session.getViewSchemas());
+                            sql = result.sql();
+                            logger.debug("Analyzing SQL command schema: {}", sql.substring(0, Math.min(100, sql.length())));
+
+                            // Use LogicalPlan schema when available (schema-aware parser succeeded)
+                            if (result.plan() != null) {
+                                try {
+                                    schema = result.plan().inferSchema();
+                                } catch (Exception e) {
+                                    logger.debug("LogicalPlan schema inference failed, falling back to DuckDB: {}", e.getMessage());
+                                }
+                            }
+                            // Fallback: infer from DuckDB if plan schema unavailable or empty
+                            if (schema == null || schema.size() == 0) {
+                                schema = inferSchemaFromDuckDB(sql, sessionId);
+                            }
                         }
 
                     } else if (plan.hasRoot() && isStatisticsRelation(plan.getRoot())) {
