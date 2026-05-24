@@ -117,4 +117,54 @@ public class RelationConverterSQLLimitTest extends TestBase {
         // fallback contract, not a regression.
         assertThat(generated).contains("`customers`");
     }
+
+    @Test
+    @DisplayName("TC-CONN-SQL-LIMIT-003 — CTE under LIMIT renders the CTE body and main SELECT exactly once each")
+    void cteUnderLimitDoesNotDuplicate() throws SQLException {
+        // Bug A regression: see
+        // docs/pending_design/2026-05-24-spark-sql-followup-duplicated-cte-and-describe-analyze.md
+        //
+        // After TC-CONN-SQL-LIMIT-001's fix routed the raw SparkSQL through
+        // SparkSQLParser, queries containing a WITH clause were still rejected
+        // by DuckDB because the generator emitted the CTE body and main SELECT
+        // twice (once raw, once inside the WITH framing) when WithCTE was
+        // nested under a Limit subquery wrapper.
+        RelationConverter converter = new RelationConverter(
+            new ExpressionConverter(),
+            schemaInferrer,
+            Collections.emptyMap(),
+            null);
+
+        String cteQuery =
+            "WITH frequencies AS (" +
+            "  SELECT account__id FROM `customers` t " +
+            "  WHERE account__id IS NOT NULL " +
+            "  GROUP BY account__id HAVING COUNT(*) > 1) " +
+            "SELECT main.* FROM `customers` main " +
+            "JOIN frequencies ON main.account__id = frequencies.account__id";
+
+        Relation rel = limitWrappedSql(cteQuery, 100);
+        LogicalPlan plan = converter.convert(rel);
+        String generated = new SQLGenerator().generate(plan);
+
+        assertThat(generated)
+            .as("WITH framing must appear exactly once")
+            .containsOnlyOnce("WITH ");
+        assertThat(generated)
+            .as("HAVING-clause from the CTE body must appear exactly once")
+            .containsOnlyOnce("HAVING");
+        assertThat(generated)
+            .as("Outer LIMIT wrapper must be preserved")
+            .endsWith("LIMIT 100");
+
+        // End-to-end: the SQL must parse and execute cleanly in DuckDB. Before
+        // the fix DuckDB rejected this with "Parser Error: syntax error at or
+        // near \"SELECT\"" because the unframed CTE body and main SELECT were
+        // concatenated together with no separator.
+        try (Statement stmt = connection.createStatement()) {
+            assertThat(stmt.execute(generated))
+                .as("DuckDB must be able to execute the generated SQL")
+                .isTrue();
+        }
+    }
 }

@@ -2092,9 +2092,43 @@ public class SQLGenerator implements com.thunderduck.logical.SQLGenerator {
 
     /**
      * Visits a WithCTE node (WITH ... AS (...) SELECT ...).
+     *
+     * <p>Renders directly into {@code sql} via {@link #visit(LogicalPlan)} rather
+     * than delegating to {@link WithCTE#toSQL(com.thunderduck.logical.SQLGenerator)}.
+     * The {@code toSQL} implementation builds its own local {@code StringBuilder}
+     * but reaches for the running {@code sql} buffer via
+     * {@code generator.generate(child)} — which appends the child SQL into
+     * {@code sql} as a side effect AND returns it. When this visitor is invoked
+     * at the top level the buffer is cleared between those recursive calls
+     * (because {@code isRecursive} is false), so the side effect is harmless.
+     * When invoked nested inside another operator (e.g. Limit has already
+     * appended {@code "SELECT * FROM ("} and bumped {@code subqueryDepth}),
+     * the recursive calls leave the child SQL in {@code sql} and we then
+     * append the framed string a second time, producing the duplicated /
+     * un-framed CTE described in
+     * {@code docs/pending_design/2026-05-24-spark-sql-followup-duplicated-cte-and-describe-analyze.md}.
      */
     private void visitWithCTE(WithCTE plan) {
-        sql.append(plan.toSQL(this));
+        sql.append("WITH ");
+        List<WithCTE.CTEDefinition> defs = plan.definitions();
+        for (int i = 0; i < defs.size(); i++) {
+            if (i > 0) sql.append(", ");
+            WithCTE.CTEDefinition def = defs.get(i);
+            sql.append(SQLQuoting.quoteIdentifierIfNeeded(def.name()));
+            if (!def.columnAliases().isEmpty()) {
+                sql.append("(");
+                for (int j = 0; j < def.columnAliases().size(); j++) {
+                    if (j > 0) sql.append(", ");
+                    sql.append(SQLQuoting.quoteIdentifierIfNeeded(def.columnAliases().get(j)));
+                }
+                sql.append(")");
+            }
+            sql.append(" AS (");
+            visit(def.plan());
+            sql.append(")");
+        }
+        sql.append(" ");
+        visit(plan.body());
     }
 
     /**
