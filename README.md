@@ -1,3 +1,11 @@
+> ## ⚠️ DEPRECATED — Thunderduck (Java) is being replaced by [thunderduck-rs](https://github.com/nubank/thunderduck-rs)
+>
+> This project is being deprecated in favor of **[thunderduck-rs](https://github.com/nubank/thunderduck-rs)**, a ground-up rewrite in Rust. The goal is a Spark emulator with very small overhead and instant startup — properties that are difficult to achieve on the JVM. Rust is also a better host environment for embedding a query engine written in C++ (DuckDB) than Java is, avoiding JNI overhead and giving tighter control over memory and process startup.
+>
+> New development should target thunderduck-rs. This repository will be archived.
+
+---
+
 # Thunderduck
 
 [![Maven Build](https://img.shields.io/badge/maven-3.9+-blue.svg)](https://maven.apache.org/)
